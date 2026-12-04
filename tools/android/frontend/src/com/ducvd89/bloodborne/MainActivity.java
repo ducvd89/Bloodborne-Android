@@ -720,8 +720,6 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         if (controllerOverlay!=null) controllerOverlay.release();
         if (pad!=null) pad.reset();
-        synchronized (pauseLock) { backgrounded=true; }
-        applyPause();
         resumed=false;
         super.onPause();
     }
@@ -729,8 +727,6 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed=true;
         main.post(buildListener);
-        synchronized (pauseLock) { backgrounded=false; }
-        applyPause();
         if (updater!=null) updater.resumed(); // back from the "install unknown apps" setting
         if (atlas!=null) atlas.resume();
     }
@@ -740,7 +736,16 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(config);
         if (atlas!=null) main.post(() -> { if (!destroyed) atlas.displaysChanged(); });
     }
+    /** The game holds only while it is not on screen (onStop: home, another app over it, the screen off), not while
+     *  another window has the focus or the top: a touch on the Thor's other screen, a dialog, split screen. */
+    @Override protected void onStart() {
+        super.onStart();
+        synchronized (pauseLock) { backgrounded=false; }
+        applyPause();
+    }
     @Override protected void onStop() {
+        synchronized (pauseLock) { backgrounded=true; }
+        applyPause();
         if (atlas!=null) atlas.stop();
         super.onStop();
     }
@@ -891,8 +896,8 @@ public final class MainActivity extends Activity {
         },4000);
     }
 
-    /** Multi-window (Android 10+; never called before): the game runs only in the window on top. Not the window
-     *  focus: the app's own dialogs (settings, cheats, Bloodframe) take that and the game keeps running behind them. */
+    /** Multi-window (Android 10+; never called before): which window has the top is only noted (notTop). It no longer
+     *  holds the game: a touch on the Thor's other screen gives that screen the top while the game is still shown. */
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         sysTop=top;
@@ -909,10 +914,11 @@ public final class MainActivity extends Activity {
     }
 
     /** Stops or continues the game process and pauses or resumes its sound, as the reasons for holding it now stand
-     *  (a player pause, the app in the background, another window on top). Main thread. */
+     *  (a player pause, the game not on screen). Main thread. */
     private void applyPause() {
         synchronized (pauseLock) {
-            boolean hold=userPaused || backgrounded || notTop, stop=hold && gamePid>0 && !onlineGame;
+            // Not notTop: the game holds only when it is not shown (backgrounded, onStop) or the player paused it.
+            boolean hold=userPaused || backgrounded, stop=hold && gamePid>0 && !onlineGame;
             if (stop && !stopped) { pad.reset(); android.os.Process.sendSignal(gamePid,SIGSTOP); }
             else if (!stop && stopped) android.os.Process.sendSignal(gamePid,SIGCONT);
             stopped=stop;
@@ -944,7 +950,7 @@ public final class MainActivity extends Activity {
             if (signal && stopped && gamePid>0) android.os.Process.sendSignal(gamePid,SIGCONT);
             gamePid=0; userPaused=false; stopped=false; onlineGame=false;
             BbPresent.setHold(false);
-            if (audio!=null) { audio.mute(false); if (!backgrounded && !notTop) audio.resume(); }
+            if (audio!=null) { audio.mute(false); if (!backgrounded) audio.resume(); }
         }
         main.post(() -> { if (!destroyed) { updatePauseUi(); clearNetStatus(); if (rumble!=null) rumble.reset(); } });
     }
