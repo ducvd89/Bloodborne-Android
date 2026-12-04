@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdio>
+#include <cstring>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -13,6 +14,8 @@
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "bbport_toggles.h"
+#include "bb_host_fpenv.h"
+#include "bbport_gpu_floor.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -447,6 +450,68 @@ bool Instance::CreateDevice() {
     }
     const bool calibrated_timestamps =
         TRACY_GPU_ENABLED ? add_extension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) : false;
+    // bbport: GPU clock floor on Qualcomm's driver (bbport_gpu_floor.h). Queried on its own: the
+    // feature chains above stay as they are for drivers without it.
+    // bbport: VK_EXT_graphics_pipeline_library (vk_gpl.h): fast-linked pipelines from shader parts
+    // built earlier. BB_GPL=1 turns it on (it is off by default until measured on phones); only
+    // where the driver says linking is fast. Qualcomm's own driver refuses libraries in practice
+    // (peanuts-native's measurements): BB_GPL=force tries it there too.
+    graphics_pipeline_library = [&] {
+        const char* env = std::getenv("BB_GPL");
+        const bool force = env && !std::strcmp(env, "force");
+        if (!env || (!force && std::strcmp(env, "1") != 0)) {
+            return false;
+        }
+        const auto has = [&](std::string_view name) {
+            return std::ranges::find(available_extensions, name) != available_extensions.end();
+        };
+        if (!has("VK_KHR_pipeline_library") || !has("VK_EXT_graphics_pipeline_library") ||
+            !IsVertexInputDynamicState()) {
+            std::printf("GPU: pipeline libraries unavailable (BB_GPL)\n");
+            return false;
+        }
+        if (GetDriverID() == vk::DriverId::eQualcommProprietary && !force) {
+            std::printf("GPU: pipeline libraries off on Qualcomm's driver (BB_GPL=force tries)\n");
+            return false;
+        }
+        struct {
+            VkStructureType sType;
+            void* pNext;
+            VkBool32 graphicsPipelineLibrary;
+        } feature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, nullptr,
+                  VK_FALSE};
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feature};
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(
+            static_cast<VkPhysicalDevice>(physical_device), &features2);
+        VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT props{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &props};
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties2(
+            static_cast<VkPhysicalDevice>(physical_device), &props2);
+        if (!feature.graphicsPipelineLibrary ||
+            (!props.graphicsPipelineLibraryFastLinking && !force)) {
+            std::printf("GPU: pipeline libraries off (feature %u, fast linking %u)\n",
+                        feature.graphicsPipelineLibrary, props.graphicsPipelineLibraryFastLinking);
+            return false;
+        }
+        return add_extension("VK_KHR_pipeline_library") &&
+               add_extension("VK_EXT_graphics_pipeline_library");
+    }();
+    const bool queue_perf_hint = [&] {
+        constexpr std::string_view name = "VK_QCOM_queue_perf_hint";
+        if (std::ranges::find(available_extensions, name) == available_extensions.end()) {
+            return false;
+        }
+        struct {
+            VkStructureType sType;
+            void* pNext;
+            VkBool32 queuePerfHint;
+        } feature{VkStructureType(1000302001), nullptr, VK_FALSE};
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feature};
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(
+            static_cast<VkPhysicalDevice>(physical_device), &features2);
+        return feature.queuePerfHint && add_extension(name);
+    }();
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
     if (family_properties.empty()) {
@@ -740,6 +805,30 @@ bool Instance::CreateDevice() {
         device_chain.unlink<vk::PhysicalDeviceShaderFloat8FeaturesEXT>();
     }
 
+    struct {
+        VkStructureType sType;
+        const void* pNext;
+        VkBool32 queuePerfHint;
+    } perf_hint_feature{VkStructureType(1000302001), nullptr, VK_TRUE}; // ...QueuePerfHintFeaturesQCOM
+    struct {
+        VkStructureType sType;
+        const void* pNext;
+        VkBool32 graphicsPipelineLibrary;
+    } gpl_feature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, nullptr,
+                  VK_TRUE};
+    if (graphics_pipeline_library) {
+        auto& create_info = device_chain.get<vk::DeviceCreateInfo>();
+        gpl_feature.pNext = create_info.pNext;
+        create_info.pNext = &gpl_feature;
+    }
+    if (queue_perf_hint) {
+        auto& create_info = device_chain.get<vk::DeviceCreateInfo>();
+        perf_hint_feature.pNext = create_info.pNext;
+        create_info.pNext = &perf_hint_feature;
+    }
+    // bbport: the driver makes its own threads here; they inherit this thread's FPCR
+    // (bb_host_fpenv.h).
+    BbFpEnv::HostFpEnv host_fp_env;
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
@@ -754,6 +843,9 @@ bool Instance::CreateDevice() {
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);
+    BbGpuFloor::Configure(queue_perf_hint ? reinterpret_cast<PFN_vkVoidFunction>(
+                                                device->getProcAddr("vkQueueSetPerfHintQCOM"))
+                                          : nullptr);
     if (readback_family_index != NoFamily) {
         readback_queue = device->getQueue(readback_family_index, 0);
         LOG_INFO(Render_Vulkan, "Readback queue: family {}", readback_family_index);

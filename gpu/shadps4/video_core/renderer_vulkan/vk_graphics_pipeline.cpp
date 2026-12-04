@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 #include <boost/container/small_vector.hpp>
 
@@ -28,18 +29,31 @@ static constexpr std::array LogicalStageToStageBit = {
     vk::ShaderStageFlagBits::eCompute,
 };
 
+struct GraphicsPipeline::GplState {
+    const vk::PipelineInputAssemblyStateCreateInfo& input_assembly;
+    const vk::PipelineViewportStateCreateInfo& viewport;
+    const vk::PipelineRasterizationStateCreateInfo& raster; ///< with its chain
+    const vk::PipelineMultisampleStateCreateInfo& multisample;
+    const vk::PipelineDepthStencilStateCreateInfo& depth_stencil;
+    const vk::PipelineColorBlendStateCreateInfo& color_blend;
+    const vk::PipelineRenderingCreateInfo& rendering;
+    const vk::PipelineDynamicStateCreateInfo& dynamic;
+    std::span<const vk::PipelineShaderStageCreateInfo> stages;
+};
+
 GraphicsPipeline::GraphicsPipeline(
     const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
     const Shader::Profile& profile, const GraphicsPipelineKey& key_,
     vk::PipelineCache pipeline_cache, std::span<const Shader::Info*, MaxShaderStages> infos,
     std::span<const Shader::RuntimeInfo, MaxShaderStages> runtime_infos,
     std::optional<const Shader::Gcn::FetchShaderData> fetch_shader_,
-    std::span<const vk::ShaderModule> modules, SerializationSupport& sdata, bool preloading)
+    std::span<const vk::ShaderModule> modules, SerializationSupport& sdata, bool preloading,
+    std::span<const u32> image_bindings, GplMode gpl_mode, GplLibraries* gpl)
     : Pipeline{instance, scheduler, desc_heap, profile, pipeline_cache}, key{key_},
       fetch_shader{std::move(fetch_shader_)} {
     const vk::Device device = instance.GetDevice();
     std::ranges::copy(infos, stages.begin());
-    BuildDescSetLayout(preloading);
+    BuildDescSetLayout(preloading, image_bindings);
     const auto debug_str = GetDebugString();
 
     const vk::PushConstantRange push_constants = {
@@ -414,6 +428,26 @@ GraphicsPipeline::GraphicsPipeline(
     // In practice, we use dynamic state for all of it.
     constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
 
+    // bbport: made of libraries (vk_gpl.h), or only those built.
+    if (gpl_mode != GplMode::None && gpl) {
+        const GplState state{
+            .input_assembly = input_assembly,
+            .viewport = viewport_info,
+            .raster = raster_chain.get(),
+            .multisample = sdata.multisampling,
+            .depth_stencil = depth_stencil_info,
+            .color_blend = color_blending,
+            .rendering = pipeline_rendering_ci,
+            .dynamic = dynamic_info,
+            .stages = shader_stages,
+        };
+        LinkOrBuildLibraries(gpl_mode, *gpl, pipeline_cache, state);
+        if (pipeline) {
+            SetObjectName(device, *pipeline, "Graphics Pipeline {} (linked)", debug_str);
+        }
+        return;
+    }
+
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
         .pNext = &pipeline_rendering_ci,
         .stageCount = static_cast<u32>(shader_stages.size()),
@@ -448,6 +482,195 @@ GraphicsPipeline::GraphicsPipeline(
 }
 
 GraphicsPipeline::~GraphicsPipeline() = default;
+
+
+bool GraphicsPipeline::GplEligible(const Instance& instance, const GraphicsPipelineKey& key,
+                                   std::span<const Shader::Info* const> stages) {
+    const auto has = [&](Shader::SwStage stage) { return stages[u32(stage)] != nullptr; };
+    return instance.IsGraphicsPipelineLibrarySupported() && has(Shader::SwStage::Vertex) &&
+           has(Shader::SwStage::Fragment) && !has(Shader::SwStage::TessellationControl) &&
+           !has(Shader::SwStage::TessellationEval) &&
+           key.prim_type != AmdGpu::PrimitiveType::RectList &&
+           key.prim_type != AmdGpu::PrimitiveType::QuadList;
+}
+
+namespace {
+/// A library key: the part, then the fields that make it, hashed as they are given.
+class GplKey {
+public:
+    explicit GplKey(GplPart part) : state{XXH3_createState()} {
+        XXH3_64bits_reset(state);
+        Add(u32(part));
+    }
+    ~GplKey() {
+        XXH3_freeState(state);
+    }
+    GplKey(const GplKey&) = delete;
+    GplKey& operator=(const GplKey&) = delete;
+    template <typename T>
+    GplKey& Add(const T& value) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        XXH3_64bits_update(state, &value, sizeof(value));
+        return *this;
+    }
+    u64 Digest() const {
+        return XXH3_64bits_digest(state);
+    }
+
+private:
+    XXH3_state_t* state;
+};
+} // namespace
+
+void GraphicsPipeline::LinkOrBuildLibraries(GplMode mode, GplLibraries& gpl,
+                                            vk::PipelineCache cache, const GplState& st) {
+    // The keys. Everything a part's library is made of: the shaders by module handle, the state by
+    // value (pointers and sTypes left out), and the descriptor layout for the two shader parts.
+    std::array<u64, size_t(GplPart::Count)> keys{};
+    {
+        GplKey vi{GplPart::VertexInput};
+        vi.Add(u32(st.input_assembly.topology));
+        keys[u32(GplPart::VertexInput)] = vi.Digest();
+
+        GplKey prs{GplPart::PreRaster};
+        prs.Add(layout_hash);
+        for (const auto& stage : st.stages) {
+            if (stage.stage != vk::ShaderStageFlagBits::eFragment) {
+                prs.Add(u32(VkShaderStageFlags(stage.stage)))
+                    .Add(u64(VkShaderModule(stage.module)))
+                    .Add(u32(stage.pNext != nullptr));
+            }
+        }
+        prs.Add(u32(key.polygon_mode))
+            .Add(u32(key.depth_clamp_enable))
+            .Add(u32(key.depth_clip_enable))
+            .Add(u32(key.provoking_vtx_last))
+            .Add(u32(key.clip_space))
+            .Add(u32(st.raster.depthClampEnable))
+            .Add(u32(st.input_assembly.topology));
+        keys[u32(GplPart::PreRaster)] = prs.Digest();
+
+        GplKey fs{GplPart::FragmentShader};
+        fs.Add(layout_hash);
+        for (const auto& stage : st.stages) {
+            if (stage.stage == vk::ShaderStageFlagBits::eFragment) {
+                fs.Add(u64(VkShaderModule(stage.module))).Add(u32(stage.pNext != nullptr));
+            }
+        }
+        fs.Add(u32(st.multisample.rasterizationSamples))
+            .Add(u32(st.multisample.sampleShadingEnable))
+            .Add(st.multisample.minSampleShading);
+        keys[u32(GplPart::FragmentShader)] = fs.Digest();
+
+        GplKey fo{GplPart::FragmentOutput};
+        fo.Add(st.rendering.colorAttachmentCount);
+        for (u32 i = 0; i < st.rendering.colorAttachmentCount; ++i) {
+            fo.Add(u32(st.rendering.pColorAttachmentFormats[i]));
+        }
+        fo.Add(u32(st.rendering.depthAttachmentFormat))
+            .Add(u32(st.rendering.stencilAttachmentFormat))
+            .Add(u32(st.rendering.pNext != nullptr)) // mixed sample counts (AMD/NV)
+            .Add(key.color_samples)
+            .Add(key.depth_samples)
+            .Add(u32(st.color_blend.logicOpEnable))
+            .Add(u32(st.color_blend.logicOp));
+        for (u32 i = 0; i < st.color_blend.attachmentCount; ++i) {
+            const auto& a = st.color_blend.pAttachments[i];
+            fo.Add(u32(a.blendEnable))
+                .Add(u32(a.srcColorBlendFactor))
+                .Add(u32(a.dstColorBlendFactor))
+                .Add(u32(a.colorBlendOp))
+                .Add(u32(a.srcAlphaBlendFactor))
+                .Add(u32(a.dstAlphaBlendFactor))
+                .Add(u32(a.alphaBlendOp))
+                .Add(u32(VkColorComponentFlags(a.colorWriteMask)));
+        }
+        fo.Add(u32(st.multisample.rasterizationSamples))
+            .Add(u32(st.multisample.sampleShadingEnable))
+            .Add(st.multisample.minSampleShading);
+        keys[u32(GplPart::FragmentOutput)] = fo.Digest();
+    }
+    const vk::Device device = instance.GetDevice();
+
+    if (mode == GplMode::FastLink) {
+        std::array<vk::Pipeline, size_t(GplPart::Count)> libraries;
+        for (u32 i = 0; i < libraries.size(); ++i) {
+            libraries[i] = gpl.Find(keys[i]);
+            if (!libraries[i]) {
+                gpl.link_misses.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        }
+        const vk::PipelineLibraryCreateInfoKHR link_info = {
+            .libraryCount = u32(libraries.size()),
+            .pLibraries = libraries.data(),
+        };
+        // No link-time optimization: the fast link. The optimized pipeline comes later.
+        const vk::GraphicsPipelineCreateInfo link_ci = {
+            .pNext = &link_info,
+            .layout = *pipeline_layout,
+        };
+        auto [result, linked] = device.createGraphicsPipelineUnique(cache, link_ci);
+        if (result != vk::Result::eSuccess) {
+            gpl.Disable("the driver failed to link a pipeline from libraries");
+            return;
+        }
+        pipeline = std::move(linked);
+        gpl.links.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+
+    // GplMode::Libraries: each part not yet built nor being built.
+    const vk::PipelineRenderingCreateInfo no_attachments{}; // the shader parts: view mask 0 only
+    boost::container::static_vector<vk::PipelineShaderStageCreateInfo, MaxShaderStages> pre_raster;
+    boost::container::static_vector<vk::PipelineShaderStageCreateInfo, 1> fragment;
+    for (const auto& stage : st.stages) {
+        (stage.stage == vk::ShaderStageFlagBits::eFragment ? (void)fragment.push_back(stage)
+                                                            : (void)pre_raster.push_back(stage));
+    }
+    const auto build = [&](GplPart part, vk::GraphicsPipelineLibraryFlagsEXT flags,
+                           vk::GraphicsPipelineCreateInfo ci) {
+        const u64 part_key = keys[u32(part)];
+        const u64 generation = gpl.Generation();
+        if (!gpl.Enabled() || !gpl.Claim(part_key)) {
+            return;
+        }
+        const vk::GraphicsPipelineLibraryCreateInfoEXT library_info = {
+            .pNext = const_cast<void*>(ci.pNext),
+            .flags = flags,
+        };
+        ci.pNext = &library_info;
+        ci.flags |= vk::PipelineCreateFlagBits::eLibraryKHR;
+        ci.pDynamicState = &st.dynamic;
+        auto [result, library] = device.createGraphicsPipelineUnique(cache, ci);
+        if (result != vk::Result::eSuccess) {
+            gpl.Abandon(part_key);
+            gpl.Disable("the driver refused a pipeline library");
+            return;
+        }
+        gpl.Put(part_key, std::move(library), generation);
+    };
+    build(GplPart::VertexInput, vk::GraphicsPipelineLibraryFlagBitsEXT::eVertexInputInterface,
+          {.pInputAssemblyState = &st.input_assembly});
+    build(GplPart::PreRaster, vk::GraphicsPipelineLibraryFlagBitsEXT::ePreRasterizationShaders,
+          {.pNext = &no_attachments,
+           .stageCount = u32(pre_raster.size()),
+           .pStages = pre_raster.data(),
+           .pViewportState = &st.viewport,
+           .pRasterizationState = &st.raster,
+           .layout = *pipeline_layout});
+    build(GplPart::FragmentShader, vk::GraphicsPipelineLibraryFlagBitsEXT::eFragmentShader,
+          {.pNext = &no_attachments,
+           .stageCount = u32(fragment.size()),
+           .pStages = fragment.data(),
+           .pMultisampleState = &st.multisample,
+           .pDepthStencilState = &st.depth_stencil,
+           .layout = *pipeline_layout});
+    build(GplPart::FragmentOutput, vk::GraphicsPipelineLibraryFlagBitsEXT::eFragmentOutputInterface,
+          {.pNext = &st.rendering,
+           .pMultisampleState = &st.multisample,
+           .pColorBlendState = &st.color_blend});
+}
 
 template <typename Attribute, typename Binding>
 void GraphicsPipeline::GetVertexInputs(
@@ -506,9 +729,22 @@ template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1,
     std::span<const AmdGpu::Buffer> sharps) const;
 
-void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
+std::vector<u32> GraphicsPipeline::ImageBindingCounts(std::span<const Shader::Info* const> stages) {
+    std::vector<u32> counts;
+    for (const auto* stage : stages) {
+        if (stage) {
+            for (const auto& image : stage->images) {
+                counts.push_back(image.NumBindings(*stage));
+            }
+        }
+    }
+    return counts;
+}
+
+void GraphicsPipeline::BuildDescSetLayout(bool preloading, std::span<const u32> image_bindings) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
     u32 binding{};
+    size_t image_index = 0;
 
     for (const auto* stage : stages) {
         if (!stage) {
@@ -527,7 +763,11 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
         }
         for (const auto& image : stage->images) {
-            const u32 num_bindings = image.NumBindings(*stage);
+            // bbport: given when built off the GPU thread (ImageBindingCounts).
+            const u32 num_bindings = image_index < image_bindings.size()
+                                         ? image_bindings[image_index]
+                                         : image.NumBindings(*stage);
+            ++image_index;
             bindings.push_back({
                 .binding = binding,
                 .descriptorType = image.is_written ? vk::DescriptorType::eStorageImage
@@ -547,6 +787,18 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
         }
     }
     uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    // bbport: the layout's definition, for library keys (vk_gpl.h): field by field, no padding.
+    XXH3_state_t* hash_state = XXH3_createState();
+    XXH3_64bits_reset(hash_state);
+    for (const auto& b : bindings) {
+        const u32 fields[4] = {b.binding, u32(b.descriptorType), b.descriptorCount,
+                               u32(VkShaderStageFlags(b.stageFlags))};
+        XXH3_64bits_update(hash_state, fields, sizeof(fields));
+    }
+    const u32 push = uses_push_descriptors;
+    XXH3_64bits_update(hash_state, &push, sizeof(push));
+    layout_hash = XXH3_64bits_digest(hash_state);
+    XXH3_freeState(hash_state);
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};

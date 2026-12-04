@@ -266,6 +266,15 @@ else
     echo "Texture budget: $BB_GC_BUDGET_MB MB (set by the environment)"
 fi
 export BB_VRAM_IDLE_SECONDS=${BB_VRAM_IDLE_SECONDS:-20}
+# GPU clock floor (gpu/shim/bbport_gpu_floor.h): on Qualcomm's driver libbbgpu sets it itself, follows
+# the temperature, and BB_GPU_FLOOR=0 turns it off. Turnip has no such extension: BB_GPU_FLOOR set here
+# (100: max, 1-99: percent) becomes TU_KGSL_PWR_CONSTRAINT, which only a Turnip built with
+# mesa-patches/0006 reads (not the bundled V39), and which stays for the session (no thermal gate).
+case "${BB_GPU_FLOOR:-}" in
+    ''|0) ;;
+    100) export TU_KGSL_PWR_CONSTRAINT=${TU_KGSL_PWR_CONSTRAINT:-max} ;;
+    *) export TU_KGSL_PWR_CONSTRAINT=${TU_KGSL_PWR_CONSTRAINT:-$BB_GPU_FLOOR} ;;
+esac
 # VSync (vsync=1): the app shows every frame for at least one display refresh, in order (a FIFO in
 # the app: libbbgpu says so in HELLO, bb_present_proto.h), which also holds the game to the refresh
 # rate when there is no FPS limit; 0: the newest frame is shown, frames that finish within one

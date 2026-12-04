@@ -177,9 +177,13 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
 
     // bbport: built before it is inserted: a pipeline the driver rejects while preloading throws
     // (Serialization::CorruptData) and leaves no empty entry behind.
-    auto pipeline =
-        std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile, *pipeline_cache,
-                                          compute_key, *sel.infos[0], sel.modules[0], sdata, true);
+    std::unique_ptr<ComputePipeline> pipeline;
+    {
+        CompileGuard guard{*this};
+        pipeline = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
+                                                     *pipeline_cache, compute_key, *sel.infos[0],
+                                                     sel.modules[0], sdata, true);
+    }
     const auto [it, is_new] = compute_pipelines.try_emplace(compute_key);
     ASSERT(is_new);
     it.value() = std::move(pipeline);
@@ -253,12 +257,8 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         }
     }
 
-    auto pipeline = std::make_unique<GraphicsPipeline>(
-        instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
-        sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, true);
-    const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
-    ASSERT(is_new);
-    it.value() = std::move(pipeline);
+    // bbport: built later on several threads, or in the background (StartWarmJobs).
+    AddWarmJob(std::move(sdata));
 
     sel.infos.fill(nullptr);
     sel.modules.fill(nullptr);
@@ -429,11 +429,18 @@ void PipelineCache::WarmUp() {
             }
         });
 
+    // bbport: the graphics pipelines read above are built here (StartWarmJobs); one the driver
+    // rejects is a damaged entry as well.
+    if (!num_damaged && !StartWarmJobs()) {
+        num_damaged = 1;
+    }
     if (num_damaged) {
         // Nothing preloaded is trusted: modules of a damaged entry may sit in programs that later
         // lookups would reuse. Start as with no cache and write a fresh one.
         LOG_WARNING(Render, "Pipeline cache: {} damaged entries, rebuilding it", num_damaged);
+        DiscardPreloaded();
         graphics_pipelines.clear();
+        ResetDriverCache();
         compute_pipelines.clear();
         std::unordered_set<VkShaderModule> modules;
         for (const auto& [_, program] : program_cache) {

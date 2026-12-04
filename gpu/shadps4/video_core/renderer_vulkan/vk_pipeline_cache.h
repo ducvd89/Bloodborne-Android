@@ -3,7 +3,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <deque>
 #include <chrono>
+#include <mutex>
+#include <vector>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -11,6 +15,7 @@
 #include <variant>
 #include <boost/container/static_vector.hpp>
 #include <tsl/robin_map.h>
+#include "bb_host_fpenv.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/specialization.h"
@@ -118,6 +123,7 @@ struct PrepWorker {
 struct PreparedDraw;
 
 class PipelineCompiler;
+class DriverCacheSaver;
 
 class PipelineCache {
 public:
@@ -234,7 +240,73 @@ private:
     const GraphicsPipeline* FinishPipeline(const GraphicsPipelineKey& key, PendingPipeline& job);
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<PendingPipeline>> pending_graphics;
     u64 async_started = 0, async_skipped = 0, async_waited = 0; ///< statistics
+    PipelineCompiler& Compiler();
+
+    /// bbport: pipeline creation (the driver's compile) on any thread: the host's FP environment,
+    /// and one at a time where concurrent compiles lose the device (Turnip).
+    class CompileGuard;
+    bool serialize_compiles = false;
+    std::mutex compile_gate;
+
+    /// bbport: preloaded graphics pipelines (WarmUp): the ones drawn with in the last session are
+    /// built before the game starts, on several threads; the rest in the background.
+    struct WarmJob {
+        GraphicsPipelineKey key;
+        std::shared_ptr<PendingPipeline> job;
+        u64 hash;
+    };
+    std::vector<WarmJob> warm_jobs; ///< collected while the store is read
+    void AddWarmJob(GraphicsPipeline::SerializationSupport&& sdata); ///< `sel`'s pipeline
+    bool StartWarmJobs(); ///< false: the driver rejected a preloaded pipeline (the cache is damaged)
+    void DiscardPreloaded();
+
+    /// bbport: the driver's own pipeline cache (vkGetPipelineCacheData) kept on disk next to the
+    /// shader store, and the list of pipelines drawn with (the next warm-up's order). Saved by a
+    /// worker some seconds after new pipelines were made (sooner after a slow one), checked once a
+    /// frame by the GPU thread.
+    void NoteFrameForCache();
+    void RequestCacheSave();
+    /// A damaged store is rebuilt: the driver's cache, which may be what the driver rejected,
+    /// starts empty as well (and its file goes).
+    void ResetDriverCache();
+    void NoteCompiled(std::chrono::steady_clock::duration took);
+    std::atomic<u32> compiled_since_save{0};
+    std::atomic<bool> slow_compile{false};
+    std::chrono::steady_clock::time_point save_at{}, last_save{};
+    bool save_scheduled = false;
+    u32 cache_check_frame = ~0u;
+    std::vector<u64> previous_recent; ///< last session's list, kept below this session's
+    std::unique_ptr<DriverCacheSaver> driver_cache_saver; ///< before the compiler: joined after it
+
+    /// bbport: pipeline libraries (vk_gpl.h, BB_GPL=1). A new pipeline whose parts exist is linked
+    /// from them (TryFastLink) and drawn at once; its optimized build replaces it when done.
+    using SelectionBuildFn =
+        std::function<std::unique_ptr<GraphicsPipeline>(GraphicsPipeline::SerializationSupport&)>;
+    SelectionBuildFn SelectionBuild(bool preloading, GplMode mode);
+    const GraphicsPipeline* TryFastLink();
+    void ResolveLinked(const GraphicsPipelineKey& key, std::unique_ptr<GraphicsPipeline>& slot);
+    void QueueLibraries();
+    std::unique_ptr<GplLibraries> gpl; ///< before the compiler: its jobs use it
+    tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<PendingPipeline>> optimizing;
+    /// Replaced fast-linked pipelines, kept until no recorded draw can still use them.
+    std::deque<std::pair<u32, std::unique_ptr<GraphicsPipeline>>> retired;
+    u64 gpl_logged_links = 0;
+
     std::unique_ptr<PipelineCompiler> compiler; ///< last: its threads are joined first
+};
+
+class PipelineCache::CompileGuard {
+public:
+    explicit CompileGuard(PipelineCache& cache)
+        : lock{cache.compile_gate, std::defer_lock} {
+        if (cache.serialize_compiles) {
+            lock.lock();
+        }
+    }
+
+private:
+    BbFpEnv::HostFpEnv fp_env;
+    std::unique_lock<std::mutex> lock;
 };
 
 } // namespace Vulkan

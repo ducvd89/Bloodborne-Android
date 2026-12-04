@@ -9,6 +9,7 @@
 // they wait for work, so their CPU time says nothing about the frame and is not measured (they are
 // in the session, which is what the hint's boost applies to).
 #include "bbport_adpf.h"
+#include "bbport_gpu_floor.h"
 #include "core/emulator_settings.h"
 
 #include <dlfcn.h>
@@ -274,7 +275,7 @@ const char* ThermalName(int status) {
     return status >= 0 && status < 7 ? names[status] : "unknown";
 }
 
-void ThermalLoop() {
+void ThermalLoop(bool log) {
     State& s = S();
     pthread_setname_np(pthread_self(), "bb:Thermal");
     ThermalManager* manager = s.api.thermal_acquire();
@@ -285,11 +286,13 @@ void ThermalLoop() {
     int last = -2;
     while (true) {
         const int status = s.api.thermal_status(manager);
-        if (status != last) {
+        // The headroom (API 31): 1.0 is where the device starts to throttle; NaN: unknown. Read
+        // every round (the GPU clock floor follows it, bbport_gpu_floor.h); the framework allows
+        // a call a second.
+        const float headroom = s.api.thermal_headroom ? s.api.thermal_headroom(manager, 0) : NAN;
+        BbGpuFloor::NoteThermal(status, headroom);
+        if (log && status != last) {
             last = status;
-            // The headroom (API 31): 1.0 is where the device starts to throttle; NaN: unknown.
-            const float headroom = s.api.thermal_headroom ? s.api.thermal_headroom(manager, 0)
-                                                          : NAN;
             if (std::isfinite(headroom)) {
                 std::printf("Thermal: status %s (%d), headroom %.2f\n", ThermalName(status), status,
                             double(headroom));
@@ -307,14 +310,16 @@ void StartThermal() {
     State& s = S();
     static std::once_flag started;
     std::call_once(started, [&] {
-        if (!s.enabled || EnvOff("BB_THERMAL_LOG")) {
+        // BB_THERMAL_LOG=0 turns off the log only: the GPU clock floor still reads the device's
+        // temperature (the device is made after this, so the loop cannot ask whether it wants it).
+        if (!s.enabled) {
             return;
         }
         if (!s.api.thermal_acquire || !s.api.thermal_status) {
             std::printf("Thermal: off (no AThermal in libandroid.so)\n");
             return;
         }
-        std::thread(ThermalLoop).detach();
+        std::thread(ThermalLoop, !EnvOff("BB_THERMAL_LOG")).detach();
     });
 }
 } // namespace

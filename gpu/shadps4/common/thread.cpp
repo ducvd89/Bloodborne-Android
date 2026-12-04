@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <thread>
@@ -12,6 +13,7 @@
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "ntapi.h"
+#include "bb_host_fpenv.h"
 
 // bbport: the frame-critical threads join the Android performance hint session (bbport_adpf.cpp).
 extern "C" void bbgpu_adpf_thread_named(const char* name);
@@ -176,7 +178,11 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 
 // Sets the debugger-visible name of the current thread.
 void SetCurrentThreadName(const char* name) {
-    // bbport: guest thread names are kept by the C runtime.
+    // bbport: guest thread names are kept by the C runtime. A host thread made from a game thread
+    // has the game's FPCR (flush-to-zero, rounding): it starts in the host's (bb_host_fpenv.h).
+    if (!std::strncmp(name, "shadPS4:", 8) || !std::strncmp(name, "bb:", 3)) {
+        BbFpEnv::ResetThread();
+    }
     SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());
 }
 
@@ -189,7 +195,11 @@ void SetThreadName(void* thread, const char* name) {
 // MinGW with the POSIX threading model does not support pthread_setname_np
 #if !defined(_WIN32) || defined(_MSC_VER)
 void SetCurrentThreadName(const char* name) {
-    // bbport: guest thread names are kept by the C runtime.
+    // bbport: guest thread names are kept by the C runtime. A host thread made from a game thread
+    // has the game's FPCR (flush-to-zero, rounding): it starts in the host's (bb_host_fpenv.h).
+    if (!std::strncmp(name, "shadPS4:", 8) || !std::strncmp(name, "bb:", 3)) {
+        BbFpEnv::ResetThread();
+    }
 #ifdef __APPLE__
     pthread_setname_np(name);
 #elif defined(__Bitrig__) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__)
@@ -218,7 +228,11 @@ void SetThreadName(void* thread, const char* name) {
 
 #if defined(_WIN32)
 void SetCurrentThreadName(const char* name) {
-    // bbport: guest thread names are kept by the C runtime.
+    // bbport: guest thread names are kept by the C runtime. A host thread made from a game thread
+    // has the game's FPCR (flush-to-zero, rounding): it starts in the host's (bb_host_fpenv.h).
+    if (!std::strncmp(name, "shadPS4:", 8) || !std::strncmp(name, "bb:", 3)) {
+        BbFpEnv::ResetThread();
+    }
     // Do Nothing on MinGW
 }
 

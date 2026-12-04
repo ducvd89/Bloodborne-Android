@@ -26,6 +26,7 @@
 #include "common/thread.h"
 #include "imgui/renderer/texture_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "bbport_gpu_floor.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "bbport_threads.h"
 
@@ -1583,6 +1584,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         operation();
     }
     ImGui::Core::TextureManager::Submit();
+    BbGpuFloor::ApplyBeforeSubmit(instance.GetGraphicsQueue()); // bbport: under submit_mutex
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     NoteSubmission(signal_value, info, submit_result);
     if (submit_result == vk::Result::eErrorDeviceLost) {
@@ -1666,6 +1668,7 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
             for (auto& operation : info.before_submit) {
                 operation();
             }
+            BbGpuFloor::ApplyBeforeSubmit(instance.GetGraphicsQueue());
             const auto result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
             NoteSubmission(signal_value, info, result);
             if (result == vk::Result::eErrorDeviceLost) {

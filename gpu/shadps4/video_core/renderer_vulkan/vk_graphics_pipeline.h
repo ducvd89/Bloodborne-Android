@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <span>
+#include <vector>
+
 #include <boost/container/static_vector.hpp>
 #include <xxhash.h>
 
@@ -10,6 +13,7 @@
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
+#include "video_core/renderer_vulkan/vk_gpl.h"
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
 
 namespace VideoCore {
@@ -91,8 +95,26 @@ public:
                      std::span<const Shader::RuntimeInfo, MaxShaderStages> runtime_infos,
                      std::optional<const Shader::Gcn::FetchShaderData> fetch_shader,
                      std::span<const vk::ShaderModule> modules, SerializationSupport& sdata,
-                     bool preloading);
+                     bool preloading, std::span<const u32> image_bindings = {},
+                     GplMode gpl_mode = GplMode::None, GplLibraries* gpl = nullptr);
     ~GraphicsPipeline();
+
+    /// bbport: false for a GplMode::FastLink pipeline whose libraries are not all there yet, and
+    /// for GplMode::Libraries (which only builds libraries).
+    [[nodiscard]] bool IsLinked() const {
+        return bool(pipeline);
+    }
+    /// bbport: a pipeline that can be made of libraries (vk_gpl.h): vertex and fragment shaders,
+    /// no tessellation, no rect/quad list (their tessellation shaders are made per pipeline).
+    static bool GplEligible(const Instance& instance, const GraphicsPipelineKey& key,
+                            std::span<const Shader::Info* const> stages);
+    /// bbport: linked from libraries; the optimized pipeline replaces it when it is compiled.
+    bool bb_fast_linked = false;
+
+    /// bbport: the descriptor count of each image of `stages`, in binding order, read from their
+    /// T#s now. A pipeline built on another thread gets these (`image_bindings` above) instead of
+    /// reading the stages' user data, which the GPU thread rewrites for every draw.
+    static std::vector<u32> ImageBindingCounts(std::span<const Shader::Info* const> stages);
 
     const std::optional<const Shader::Gcn::FetchShaderData>& GetFetchShader() const noexcept {
         return fetch_shader;
@@ -101,6 +123,10 @@ public:
     const GraphicsPipelineKey& GetGraphicsKey() const {
         return key;
     }
+
+    /// bbport: drawn with in this session: such pipelines warm up first in the next one
+    /// (PipelineCache::WarmUp). Set by the GPU thread when it hands the pipeline out.
+    bool bb_used = false;
 
     /// Gets the attributes and bindings for vertex inputs.
     /// bbport: `sharps`, when given, are the V#s of the fetch shader's attributes as the GPU
@@ -113,7 +139,11 @@ public:
                          u32 step_rate_1, std::span<const AmdGpu::Buffer> sharps = {}) const;
 
 private:
-    void BuildDescSetLayout(bool preloading);
+    void BuildDescSetLayout(bool preloading, std::span<const u32> image_bindings);
+    struct GplState;
+    void LinkOrBuildLibraries(GplMode mode, GplLibraries& gpl, vk::PipelineCache cache,
+                              const GplState& state);
+    u64 layout_hash{}; ///< bbport: of the descriptor set layout's definition (library keys)
 
 private:
     GraphicsPipelineKey key;
