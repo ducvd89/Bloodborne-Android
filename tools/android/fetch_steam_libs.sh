@@ -18,7 +18,10 @@ MAVEN_VERSION=3.9.11
 MAVEN_SHA512=bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978
 JAVASTEAM=1.8.0 XZ=1.12 ZSTD=1.5.7-6 ZXING=3.5.4 SPONGY=1.58.0.0 COMPRESS=1.26.1
 if [[ ! -x $deps/maven/bin/mvn ]]; then
-    curl -sfL -o "$deps/maven.tar.gz" \
+    # Maven Central first (the same file; archive.apache.org is slow or unreachable from some networks), both checked below.
+    curl -sfL --connect-timeout 20 -o "$deps/maven.tar.gz" \
+        "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz" ||
+    curl -sfL --connect-timeout 20 -o "$deps/maven.tar.gz" \
         "https://archive.apache.org/dist/maven/maven-3/$MAVEN_VERSION/binaries/apache-maven-$MAVEN_VERSION-bin.tar.gz"
     echo "$MAVEN_SHA512  $deps/maven.tar.gz" | sha512sum -c --quiet -
     mkdir -p "$deps/maven" && tar -xzf "$deps/maven.tar.gz" -C "$deps/maven" --strip-components=1

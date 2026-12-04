@@ -12,6 +12,7 @@
 # Packaging: release_turnip_android.py.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 variant=${1:-main}
 root=$PWD
 P=tools/android/mesa-patches
@@ -47,12 +48,11 @@ deps=$PWD/.local-deps/android
 ndk=${BB_NDK:-$deps/sdk/ndk/29.0.14206865}
 api=${BB_ANDROID_API:-30}
 J=${BB_JOBS:-7}   # at most 7: other builds run on this machine
-llvm=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+llvm=$(ndk_llvm "$ndk")
 [[ -x $llvm/bin/aarch64-linux-android$api-clang ]] || { echo "No NDK: $ndk" >&2; exit 1; }
 src=$deps/src/mesa-android-$variant
 build=$PWD/out/bionic/turnip-$variant-build
 out=$PWD/out/bionic/turnip-$variant
-run() { taskset -c 2-23 nice -n 19 "$@"; }
 
 venv=$deps/mesa-venv
 if [[ ! -x $venv/bin/meson ]]; then

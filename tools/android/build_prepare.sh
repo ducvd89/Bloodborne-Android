@@ -6,14 +6,14 @@
 # host:    out/host/bb-prepare, for tests/test_prepare_native.py (system clang++ and zlib).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 what=${1:-all}
 src=tools/android/prepare
 root=${BB_DEPS_ROOT:-$PWD/.local-deps/android}
 ndk=${BB_NDK:-$root/sdk/ndk/29.0.14206865}
 api=${BB_ANDROID_API:-30}
-llvm=$ndk/toolchains/llvm/prebuilt/linux-x86_64
-J=${BB_JOBS:-22}
-run() { taskset -c 2-23 nice -n 19 "$@"; }
+llvm=$(ndk_llvm "$ndk")
+J=${BB_JOBS:-$(host_jobs)}
 flags=(-std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter)
 
 # build OUT CXX LINK_ARGS...: one object per source file, built in parallel, then linked.

@@ -9,6 +9,7 @@
 # the in-app update checker reads as the manifest version (text after the leading number is ignored: never a downgrade offer), same versionCode.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' tools/android/frontend/AndroidManifest.xml)
 if [[ ${BB_TEST_BUILD:-0} == 1 ]]; then
     version=$version-test.$(git rev-parse --short=7 HEAD)

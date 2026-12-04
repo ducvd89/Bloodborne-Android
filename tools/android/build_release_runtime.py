@@ -31,7 +31,7 @@ TOOLS = ROOT / 'tools/android'
 BIONIC = ROOT / 'out/bionic'  # build_bionic.sh (+ build_pkg_tool.sh android)
 EBOOT = ROOT / 'out/eboot.elf'  # the patch compiler reads the 1.09 code from it; never packaged
 NDK_STRIP = next(iter(sorted((ROOT / '.local-deps/android/sdk/ndk').glob(
-    '*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'))), None)
+    '*/toolchains/llvm/prebuilt/*/bin/llvm-strip'))), None)
 OUT = ROOT / 'out/release'
 PROGRAMS = ('bb-probe', 'bb-prepare', 'bb-texpack', 'kgsl-chip-id', 'ps4-pkg-tool')
 LIBRARIES = ('libbbgpu.so', 'libbbcpu.so', 'libbloodframe.so', 'libbbnet20.so', 'libc++_shared.so')
@@ -149,7 +149,11 @@ def main():
     if bad:
         archive.unlink()
         raise SystemExit('Refusing to package a game-derived or Linux-runtime file: ' + ', '.join(bad[:5]))
-    digest = hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest()
+    with archive.open('rb') as f:  # (hashlib.file_digest needs Python 3.11; macOS ships 3.9)
+        sha = hashlib.sha256()
+        for block in iter(lambda: f.read(1 << 20), b''):
+            sha.update(block)
+    digest = sha.hexdigest()
     (OUT / 'runtime.sha256').write_text(digest + '\n')
     print(f'Runtime: {archive} ({archive.stat().st_size:,} bytes, {len(names)} entries), sha256 {digest}')
 

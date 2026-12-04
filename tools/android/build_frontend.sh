@@ -3,6 +3,7 @@
 # With BB_RUNTIME_ARCHIVE (build_release_runtime.py) the runtime archive goes inside the APK as an asset.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 sdk=${BB_ANDROID_SDK:-"$PWD/.local-deps/android/sdk"}
 build_tools="$sdk/build-tools/35.0.0"
 android_jar="$sdk/platforms/android-35/android.jar"
@@ -102,7 +103,7 @@ fi
 # NDK at minSdk 28 (the API 29 calls are looked up at run time). NEEDED: libandroid, liblog,
 # libnativewindow and libc/libm/libdl only.
 ndk=${BB_NDK:-$PWD/.local-deps/android/sdk/ndk/29.0.14206865}
-ndk_host=linux-x86_64; [[ -d $ndk/toolchains/llvm/prebuilt/$ndk_host ]] || ndk_host=darwin-x86_64 # the NDK's macOS build
+ndk_host=$(basename "$(ndk_llvm "$ndk")")
 [[ -x $ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android28-clang ]] \
     || { echo "No NDK: $ndk (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
 "$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android28-clang" -fuse-ld=lld -std=c11 -O2 -g \

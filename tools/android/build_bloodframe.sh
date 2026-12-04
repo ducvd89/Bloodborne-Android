@@ -15,13 +15,14 @@
 # Prerequisite: tools/android/build_bionic_deps.sh (the NDK).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 BLOODFRAME_REPO=https://github.com/ducvd89/bloodframe.git
 BLOODFRAME_COMMIT=f4ac713aef58d9403a136e179b3b0d163d85eb66
 root=$PWD/.local-deps/android
 src=$root/src/bloodframe
 ndk=${BB_NDK:-$root/sdk/ndk/29.0.14206865}
 api=${BB_ANDROID_API:-30}
-J=${BB_JOBS:-22}
+J=${BB_JOBS:-$(host_jobs)}
 out=$PWD/out/bionic
 build=$out/bloodframe-build
 [[ -f $ndk/build/cmake/android.toolchain.cmake ]] || { echo "No NDK: $ndk (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
@@ -49,4 +50,16 @@ cmp -s "$src/android/bb_lsfg.h" tools/android/lsfg/bb_lsfg.h ||
 if [[ -f $build/CMakeCache.txt ]] && ! grep -qx "CMAKE_HOME_DIRECTORY:INTERNAL=$src" "$build/CMakeCache.txt"; then
     rm -rf "$build"
 fi
-taskset -c 2-23 nice -n 19 "$src/build-android.sh" --ndk "$ndk" --api "$api" --out "$out" --build-dir "$build" --jobs "$J"
+script=$src/build-android.sh
+if [[ $host_os == Darwin ]]; then
+    # The pinned build-android.sh is written for Linux (nproc, GNU realpath -m, the NDK's linux-x86_64 toolchain): a
+    # copy beside it (it runs from its own directory; untracked, rewritten each time) uses macOS's equivalents and
+    # GNU realpath from Homebrew's coreutils (tools/android/macos/setup.sh installs it).
+    command -v grealpath >/dev/null || { echo "No grealpath on PATH (brew install coreutils)" >&2; exit 1; }
+    script=$src/build-android.macos.sh
+    sed -e 's|\$(nproc)|$(sysctl -n hw.ncpu)|' -e 's|realpath -m|grealpath -m|g' \
+        -e "s|toolchains/llvm/prebuilt/linux-x86_64|toolchains/llvm/prebuilt/darwin-x86_64|" \
+        "$src/build-android.sh" > "$script"
+    chmod +x "$script"
+fi
+run "$script" --ndk "$ndk" --api "$api" --out "$out" --build-dir "$build" --jobs "$J"

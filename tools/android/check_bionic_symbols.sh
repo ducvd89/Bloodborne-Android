@@ -11,11 +11,12 @@
 # dlopen'ed modules are additionally checked the way Android's linker resolves them (see below).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 out=${BB_OUT:-out/bionic}
 ndk=${BB_NDK:-$PWD/.local-deps/android/sdk/ndk/29.0.14206865}
-llvm=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+llvm=$(ndk_llvm "$ndk")/bin
 api=${BB_ANDROID_API:-30}
-sysroot_libs=$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/$api
+sysroot_libs=$(ndk_llvm "$ndk")/sysroot/usr/lib/aarch64-linux-android/$api
 fail=0
 allowed='^(libc\.so|libm\.so|libdl\.so|liblog\.so|libandroid\.so|libnativewindow\.so|libc\+\+_shared\.so|libbbgpu\.so|libbbcpu\.so|libSDL3\.so)$'
 defined() { "$llvm/llvm-nm" -D --defined-only "$@" 2>/dev/null | awk 'NF>=3{print $3}' | sed 's/@.*//'; }

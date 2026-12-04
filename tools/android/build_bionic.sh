@@ -9,6 +9,7 @@
 # libc++ in several DSOs would give each its own exception/RTTI/new state).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 out=out/bionic
 root=$PWD/.local-deps/android
 ndk=${BB_NDK:-$root/sdk/ndk/29.0.14206865}
@@ -17,9 +18,8 @@ prefix=$root/bionic-prefix
 # Header-only packages (magic_enum, robin-map, VMA, Boost) from the host build's dependencies.
 headers=${BB_ARM64_HEADERS:-$PWD/.local-deps/root/usr}
 toolchain=$ndk/build/cmake/android.toolchain.cmake
-llvm=$ndk/toolchains/llvm/prebuilt/linux-x86_64
-J=${BB_JOBS:-22}
-run() { taskset -c 2-23 nice -n 19 "$@"; }
+llvm=$(ndk_llvm "$ndk")
+J=${BB_JOBS:-$(host_jobs)}
 [[ -f $toolchain ]] || { echo "No NDK: $ndk (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
 [[ -f $prefix/.done-ffmpeg ]] || { echo "No Bionic deps in $prefix (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
 [[ -f $prefix/.done-openssl && -x $root/host-tools/bin/protoc && -f $prefix/share/cacert.pem ]] \

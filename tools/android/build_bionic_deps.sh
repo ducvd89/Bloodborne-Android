@@ -5,14 +5,14 @@
 # Host-side prerequisites: curl, tar, cmake, ninja, make, python3.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 root=$PWD/.local-deps/android
 ndk=${BB_NDK:-$root/sdk/ndk/29.0.14206865}
 api=${BB_ANDROID_API:-30}
 prefix=$root/bionic-prefix src=$root/bionic-src bld=$root/bionic-build
 [[ -f $ndk/build/cmake/android.toolchain.cmake ]] || { echo "No NDK: $ndk" >&2; exit 1; }
 mkdir -p "$prefix" "$src" "$bld"
-J=${BB_JOBS:-22}
-run() { taskset -c 2-23 nice -n 19 "$@"; }
+J=${BB_JOBS:-$(host_jobs)}
 
 fetch() { # name url archive-extension
     local dir=$src/$1
@@ -66,7 +66,7 @@ cm sdl3 "$src/SDL3-3.2.10" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=O
 
 # FFmpeg (avplayer/videodec): static, PIC, no programs, only built-in codecs/demuxers.
 if [[ ! -f $prefix/.done-ffmpeg ]]; then
-    tc=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+    tc=$(ndk_llvm "$ndk")
     mkdir -p "$bld/ffmpeg" && pushd "$bld/ffmpeg" >/dev/null
     "$src/ffmpeg-7.1.5/configure" --prefix="$prefix" --enable-cross-compile --target-os=android --arch=aarch64 \
         --cc="$tc/bin/aarch64-linux-android$api-clang" --cxx="$tc/bin/aarch64-linux-android$api-clang++" \
@@ -77,7 +77,7 @@ if [[ ! -f $prefix/.done-ffmpeg ]]; then
     run make -j"$J" >"$bld/ffmpeg.log" 2>&1 || { tail -30 "$bld/ffmpeg.log" >&2; exit 1; }
     make install >/dev/null
     # configure's Android target links libandroid/libmediandk for MediaCodec/JNI, both disabled here.
-    sed -i 's/ -landroid -lmediandk//' "$prefix"/lib/pkgconfig/libavutil.pc
+    sed_inplace 's/ -landroid -lmediandk//' "$prefix"/lib/pkgconfig/libavutil.pc
     popd >/dev/null
     touch "$prefix/.done-ffmpeg"
 fi
@@ -113,7 +113,7 @@ cm miniupnpc "$src/miniupnpc-2.3.3/miniupnpc" -DUPNPC_BUILD_STATIC=ON -DUPNPC_BU
 
 # OpenSSL: no shared libraries (libssl.a / libcrypto.a go into libbbnet20.so), PIC, API level as the other libraries.
 if [[ ! -f $prefix/.done-openssl ]]; then
-    tc=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+    tc=$(ndk_llvm "$ndk")
     rm -rf "$bld/openssl" && mkdir -p "$bld/openssl" && pushd "$bld/openssl" >/dev/null
     ANDROID_NDK_ROOT=$ndk PATH=$tc/bin:$PATH "$src/openssl-3.5.4/Configure" android-arm64 -D__ANDROID_API__=$api no-shared no-tests no-docs \
         no-apps no-dso no-ui-console -fPIC --prefix="$prefix" --openssldir=/system/etc/security/cacerts >"$bld/openssl-configure.log" 2>&1 \

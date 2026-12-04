@@ -13,10 +13,10 @@
 # Source: $BB_PKG_TOOL_SRC, else .local-deps/src/ps4-pkg-tools (here or in the main checkout).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
+. tools/android/host.sh
 root=$PWD
 which=${1:-all}
-jobs=${BB_JOBS:-22}
-run() { taskset -c 2-23 nice -n 19 "$@"; }   # leave two cores free (the PC stays usable)
+jobs=${BB_JOBS:-$(host_jobs)}
 src=${BB_PKG_TOOL_SRC:-}
 if [[ -z $src ]]; then
     common=$(cd -- "$(git rev-parse --git-common-dir)/.." && pwd)
@@ -26,14 +26,15 @@ if [[ -z $src ]]; then
 fi
 [[ -f $src/CMakeLists.txt && -f $src/externals/cryptopp/cryptlib.h ]] \
     || { echo "No ps4-pkg-tools source (set BB_PKG_TOOL_SRC): ${src:-.local-deps/src/ps4-pkg-tools}" >&2; exit 1; }
-# The patched copy: src/ copied, everything else (the big vendored externals) linked.
+# The patched copy: src/ and CMakeLists.txt copied (the patches change them; 0000-system-zlib.patch is the Rebuild
+# Tool's, tools/recomp/shared/pkg-tool/patches), everything else (the big vendored externals) linked.
 copy=$root/out/pkg-tool-src
 rm -rf "$copy"
 mkdir -p "$copy"
 for entry in "$src"/*; do
-    [[ ${entry##*/} == src ]] || ln -s "$entry" "$copy/${entry##*/}"
+    [[ ${entry##*/} == src || ${entry##*/} == CMakeLists.txt ]] || ln -s "$entry" "$copy/${entry##*/}"
 done
-cp -a "$src/src" "$copy/src"
+cp -a "$src/src" "$copy/src"; cp -a "$src/CMakeLists.txt" "$copy/CMakeLists.txt"
 for patch in "$root"/tools/android/pkg-tool-patches/*.patch; do
     patch -d "$copy" -p1 -s < "$patch" || { echo "Patch failed: $patch" >&2; exit 1; }
 done
@@ -56,12 +57,12 @@ C
 # no libc++_shared.so beside it), the NDK's own libz.a, the vendored cryptopp.
 build_android() {
     local ndk=${BB_NDK:-$root/.local-deps/android/sdk/ndk/29.0.14206865} api=${BB_ANDROID_API:-30}
-    local llvm=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+    local llvm=$(ndk_llvm "$ndk")
     [[ -f $ndk/build/cmake/android.toolchain.cmake ]] || { echo "No NDK: $ndk (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
     local out=$root/out/bionic/bin build=$root/out/bionic/pkg-tool-build
     local object; object=$(shim "$build" "$llvm/bin/aarch64-linux-android$api-clang")
     # pkg.cpp includes zlib by an absolute host path (the host build uses the host's header): the NDK's own.
-    sed -i 's|</usr/include/zlib.h>|<zlib.h>|' "$src/src/core/file_format/pkg.cpp"
+    sed_inplace 's|</usr/include/zlib.h>|<zlib.h>|' "$src/src/core/file_format/pkg.cpp"
     local zlib=$llvm/sysroot/usr/lib/aarch64-linux-android/libz.a
     [[ -f $zlib ]] || { echo "No libz.a in the NDK: $zlib" >&2; exit 1; }
     run cmake -S "$src" -B "$build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
