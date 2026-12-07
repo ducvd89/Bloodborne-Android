@@ -757,7 +757,8 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading, std::span<const u32> 
                            : buffer.GetSharp(*stage); // See for the comment in compute PL creation
             bindings.push_back({
                 .binding = binding++,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .descriptorType = buffer.is_uniform ? vk::DescriptorType::eUniformBuffer
+                                                    : vk::DescriptorType::eStorageBuffer,
                 .descriptorCount = 1,
                 .stageFlags = stage_bit,
             });

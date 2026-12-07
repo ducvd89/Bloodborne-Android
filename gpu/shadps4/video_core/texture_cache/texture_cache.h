@@ -27,6 +27,7 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
 #include "video_core/texture_cache/tile_manager.h"
+#include "video_core/texture_cache/watched_pages.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -117,6 +118,10 @@ public:
 
     /// Invalidates any image in the logical page range.
     void InvalidateMemory(VAddr addr, size_t size);
+    /// bbport: whether a tracked image protects a page of the range (no lock; WatchedPages).
+    [[nodiscard]] bool MayWatch(VAddr addr, size_t size) const {
+        return !WatchedPages::Enabled() || watched_pages.AnyWatched(addr, size);
+    }
 
     /// Marks an image as dirty if it exists at the provided address.
     /// bbport: `whole_only`: only an image the write covers whole (a partial write must keep the
@@ -500,6 +505,7 @@ private:
     AmdGpu::Liverpool* liverpool;
     BufferCache& buffer_cache;
     PageManager& tracker;
+    WatchedPages watched_pages; ///< bbport: pages tracked images protect (MayWatch)
     BlitHelper blit_helper;
     TileManager tile_manager;
     Common::SlotVector<Image> slot_images;

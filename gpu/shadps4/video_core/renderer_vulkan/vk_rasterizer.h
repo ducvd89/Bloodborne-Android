@@ -688,7 +688,10 @@ private:
     /// do not wait (DrainDrawPipe is for stage A).
     void DrainForCpuWrite(VAddr addr, u64 size);
     /// InvalidateMemory for a caller that drained (or decided not to) already.
-    bool InvalidateMemoryUndrained(VAddr addr, u64 size, bool assume_locks);
+    /// bbport `protected_write`: from a write fault or an announced write to protected pages
+    /// (the texture cache is skipped on pages no tracked image watches).
+    bool InvalidateMemoryUndrained(VAddr addr, u64 size, bool assume_locks,
+                                   bool protected_write = false);
     /// Stage A, once a write fault made it track what queued packets read (fault_tracking): the guest
     /// memory the packet being built (NextPacket) reads on the recording thread, a conservative
     /// upper bound; `fault_unknown_packet` for what is not listed.

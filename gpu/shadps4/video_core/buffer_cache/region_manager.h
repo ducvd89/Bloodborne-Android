@@ -33,7 +33,7 @@ namespace VideoCore {
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
 using LockType = Common::AdaptiveMutex;
 #else
-using LockType = Common::SleepMutex;
+using LockType = Common::SleepMutexOf<BbFault::KindBufferRegion>; // bbport: waits by lock
 #endif
 
 /**

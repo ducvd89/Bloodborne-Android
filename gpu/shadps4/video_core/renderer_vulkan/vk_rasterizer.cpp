@@ -3430,7 +3430,12 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
                 TraceShaderBinding(stage, vsharp.base_address, size, desc.is_written, buffer_cache);
-                const u64 offset_aligned = Common::AlignDown(offset, alignment);
+                // bbport: a uniform buffer at the uniform alignment too (the shader adds the
+                // rest from the push data, as for storage buffers where those need it).
+                const u64 buffer_alignment =
+                    desc.is_uniform ? std::max<u64>(alignment, instance.UniformMinAlignment())
+                                    : alignment;
+                const u64 offset_aligned = Common::AlignDown(offset, buffer_alignment);
                 const u64 adjust = offset - offset_aligned;
                 if (adjust % 4 != 0) {
                     LOG_WARNING(Render_Vulkan, "Buffer binding in shader {:#x} isn't dword aligned",
@@ -3457,6 +3462,16 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         set_write.dstArrayElement = 0;
         set_write.descriptorCount = 1;
         set_write.descriptorType = vk::DescriptorType::eStorageBuffer;
+        if (desc.is_uniform) {
+            // bbport: a constant buffer the shader declares as a uniform buffer: at most the
+            // device's uniform range (the shader's block is 64 KiB; the offset is aligned for
+            // both kinds, see PipelineCache's profile).
+            set_write.descriptorType = vk::DescriptorType::eUniformBuffer;
+            auto& info = buffer_infos.back();
+            if (info.buffer && info.range != VK_WHOLE_SIZE) {
+                info.range = std::min<vk::DeviceSize>(info.range, instance.MaxUniformBufferRange());
+            }
+        }
         set_write.pBufferInfo = &buffer_infos.back();
         ++binding.buffer;
     }
@@ -4550,13 +4565,26 @@ bool Rasterizer::InvalidateMemory(VAddr addr, u64 size, bool assume_locks) {
     return InvalidateMemoryUndrained(addr, size, assume_locks);
 }
 
-bool Rasterizer::InvalidateMemoryUndrained(VAddr addr, u64 size, bool assume_locks) {
+bool Rasterizer::InvalidateMemoryUndrained(VAddr addr, u64 size, bool assume_locks,
+                                           bool protected_write) {
     if (!IsMapped(addr, size)) {
         // Not GPU mapped memory, can skip invalidation logic entirely.
         return false;
     }
     buffer_cache.InvalidateMemory(addr, size, assume_locks);
-    texture_cache.InvalidateMemory(addr, size);
+    // bbport: a write that faulted on protection (or was announced for protected pages) on pages
+    // no tracked image watches needs nothing from the texture cache, nor its lock (WatchedPages).
+    bool texture = true;
+    if (protected_write) {
+        BbFault::texture_checks.fetch_add(1, std::memory_order_relaxed);
+        texture = texture_cache.MayWatch(addr, size);
+        if (!texture) {
+            BbFault::texture_skips.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (texture) {
+        texture_cache.InvalidateMemory(addr, size);
+    }
     return true;
 }
 
@@ -4615,7 +4643,7 @@ void Rasterizer::OnCpuWrite(VAddr addr, u64 size) {
 bool Rasterizer::OnWriteFault(VAddr addr, bool assume_locks, u64 guest_rip) {
     BbFault::FaultScope fault_scope;
     DrainForCpuWrite(Common::AlignDown(addr, 4_KB), 4_KB);
-    if (!InvalidateMemoryUndrained(addr, 8, assume_locks)) {
+    if (!InvalidateMemoryUndrained(addr, 8, assume_locks, true)) {
         return false;
     }
     buffer_cache.ExtendWriteFault(addr, guest_rip);
@@ -4654,7 +4682,7 @@ void Rasterizer::OnCpuWritePrepare(VAddr addr, u64 size) {
     bool window_touched = false;
     const auto flush_run = [&] {
         if (run_end > run_begin) {
-            InvalidateMemoryUndrained(run_begin, run_end - run_begin, assume_locks);
+            InvalidateMemoryUndrained(run_begin, run_end - run_begin, assume_locks, true);
         }
         run_begin = run_end = 0;
     };
@@ -4682,7 +4710,7 @@ void Rasterizer::OnCpuWritePrepare(VAddr addr, u64 size) {
             // The GPU's data on it is read back (or twinned) as the fault of the first write to
             // the page would: only that page, not the run before and after it.
             flush_run();
-            InvalidateMemoryUndrained(page, 8, assume_locks);
+            InvalidateMemoryUndrained(page, 8, assume_locks, true);
         } else if (run_end == page) {
             run_end += Page;
         } else {

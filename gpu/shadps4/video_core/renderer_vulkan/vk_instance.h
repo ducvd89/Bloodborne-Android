@@ -418,6 +418,16 @@ public:
     }
 
     /// Returns the minimum required alignment for storage buffers
+    /// bbport: uniform blocks with std430 strides (VK_KHR_uniform_buffer_standard_layout, enabled
+    /// where supported).
+    bool IsUniformBufferStandardLayoutSupported() const {
+        return vk12_features.uniformBufferStandardLayout;
+    }
+
+    vk::DeviceSize MaxUniformBufferRange() const {
+        return properties.limits.maxUniformBufferRange;
+    }
+
     vk::DeviceSize StorageMinAlignment() const {
         return properties.limits.minStorageBufferOffsetAlignment;
     }

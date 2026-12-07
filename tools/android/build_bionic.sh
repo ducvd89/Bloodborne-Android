@@ -61,7 +61,10 @@ fi
 # the prefix, and the protoc that generates the shadNet protocol runs on this PC (the same version as the library).
 # BB_NET_BBSC: BBSC (seamless co-op, BB_BBSC=1 at run time) is part of the module; an old build directory has the
 # option cached as OFF.
-cmake -S gpu -B "$out/gpu" -DBB_NET=ON -DBB_NET_BBSC=ON "-DBB_HOST_PROTOC=$root/host-tools/bin/protoc" "-DBB_CPU_LIB=$PWD/$out/cpu/libbbcpu.so" >/dev/null
+# BB_ANDROID_LTO=0: without link-time optimization (ThinLTO, on by default: less CPU time per draw,
+# so less heat). An existing build directory picks the option up here.
+lto=ON; [[ ${BB_ANDROID_LTO:-1} == 0 ]] && lto=OFF
+cmake -S gpu -B "$out/gpu" -DBB_LTO=$lto -DBB_NET=ON -DBB_NET_BBSC=ON "-DBB_HOST_PROTOC=$root/host-tools/bin/protoc" "-DBB_CPU_LIB=$PWD/$out/cpu/libbbcpu.so" >/dev/null
 run ninja -C "$out/gpu" -j "$J" bbgpu bbnet20 > "$out/gpu-build.log" 2>&1 || { grep -v '^\[' "$out/gpu-build.log" | tail -40 >&2; exit 1; }
 
 # bin/ and lib/ side by side, executables find lib/ through $ORIGIN.

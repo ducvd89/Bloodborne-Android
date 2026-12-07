@@ -72,6 +72,8 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
                          Bindings& binding_)
     : Sirit::Module(profile_.supported_spirv), info{info_}, runtime_info{runtime_info_},
       profile{profile_}, hw_stage{info.hw_stage}, sw_stage{info.sw_stage}, binding{binding_} {
+    exact_fp = !(profile.fragment_contraction && sw_stage == SwStage::Fragment &&
+                 !info.stores.GetAny(IR::Attribute::Depth));
     if (info.uses_dma || info.uses_paged_buffers || VertexMotion()) {
         SetMemoryModel(spv::AddressingModel::PhysicalStorageBuffer64, spv::MemoryModel::GLSL450);
     } else {
@@ -233,7 +235,11 @@ Id EmitContext::GetBufferSize(const u32 sharp_idx) {
 }
 
 void EmitContext::DefineBufferProperties() {
-    if (!profile.needs_buffer_offsets) {
+    // bbport: uniform buffers are bound at the device's uniform offset alignment (64 bytes on
+    // Adreno) even where storage buffers need none: their offset from the push data then too.
+    const bool any_uniform =
+        std::ranges::any_of(info.buffers, [](const auto& desc) { return desc.is_uniform; });
+    if (!profile.needs_buffer_offsets && !any_uniform) {
         return;
     }
     for (u32 i = 0; i < buffers.size(); i++) {
@@ -241,6 +247,9 @@ void EmitContext::DefineBufferProperties() {
         const auto& desc = info.buffers[i];
         const u32 binding = buffer.binding;
         if (buffer.buffer_type != BufferType::Guest) {
+            continue;
+        }
+        if (!profile.needs_buffer_offsets && !desc.is_uniform) {
             continue;
         }
 
@@ -891,6 +900,31 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
     return {id, pointer_type};
 };
 
+EmitContext::BufferSpv EmitContext::DefineUniformBuffer() {
+    // 64 KiB of dwords, std430 strides (VK_KHR_uniform_buffer_standard_layout): a constant is one
+    // load at its dword index, as from the storage buffer it replaces. The binding may be shorter
+    // (the guest's V#); robust buffer access covers reads past it.
+    constexpr u32 UniformBufferDwords = 65536 / 4;
+    const Id array_type{TypeArray(U32[1], ConstU32(UniformBufferDwords))};
+    const Id struct_type{TypeStruct(array_type)};
+    if (!uniform_block_decorated) {
+        Decorate(array_type, spv::Decoration::ArrayStride, 4U);
+        Decorate(struct_type, spv::Decoration::Block);
+        MemberName(struct_type, 0, "data");
+        MemberDecorate(struct_type, 0, spv::Decoration::Offset, 0U);
+        uniform_block_decorated = true;
+    }
+    constexpr auto storage_class = spv::StorageClass::Uniform;
+    const Id struct_pointer_type{TypePointer(storage_class, struct_type)};
+    const Id pointer_type = TypePointer(storage_class, U32[1]);
+    const Id id{AddGlobalVariable(struct_pointer_type, storage_class)};
+    Decorate(id, spv::Decoration::Binding, binding.unified);
+    Decorate(id, spv::Decoration::DescriptorSet, 0U);
+    Name(id, fmt::format("ubo_{}", binding.buffer));
+    interfaces.push_back(id);
+    return {id, pointer_type};
+}
+
 void EmitContext::DefineBuffers() {
     for (const auto& desc : info.buffers) {
         const auto buf_sharp = desc.GetSharp(info);
@@ -916,6 +950,11 @@ void EmitContext::DefineBuffers() {
         if (spv_buffer.paged) {
             spv_buffer.Alias(PointerType::U32) =
                 DefineBuffer(false, false, 2, desc.buffer_type, U32[1]);
+            ++binding.unified;
+            continue;
+        }
+        if (desc.is_uniform) { // bbport: never with paged buffers (Profile setup)
+            spv_buffer.Alias(PointerType::U32) = DefineUniformBuffer();
             ++binding.unified;
             continue;
         }

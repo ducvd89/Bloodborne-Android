@@ -109,6 +109,8 @@ public:
         buffer.used_types |= desc.used_types;
         buffer.is_written |= desc.is_written;
         buffer.is_formatted |= desc.is_formatted;
+        // bbport: the first use's value (a new entry is `desc`), and with every later one.
+        buffer.only_const_reads = buffer.only_const_reads && desc.only_const_reads;
         return index;
     }
 
@@ -206,6 +208,7 @@ void PatchBufferSharp(const ResourceDiscovery& resource, Info& info, Descriptors
         .is_written = IsBufferStore(inst),
         .is_formatted = inst.GetOpcode() == IR::Opcode::LoadBufferFormatF32 ||
                         inst.GetOpcode() == IR::Opcode::StoreBufferFormatF32,
+        .only_const_reads = inst.GetOpcode() == IR::Opcode::ReadConstBuffer,
         .post_op = resource.sharps[0].post_op,
         .post_op_dw1_mask = resource.sharps[0].post_op_data.dw1_mask,
     });
@@ -961,6 +964,15 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& resou
         } else if (IsDataRingInstruction(inst)) {
             PatchGlobalDataShareAccess(inst, info, descriptors, profile);
         }
+    }
+
+    // bbport: guest buffers read only with scalar constant loads become uniform buffers
+    // (Profile::uniform_constant_buffers): dwords only, never written, never formatted.
+    for (auto& buffer : info.buffers) {
+        buffer.is_uniform = profile.uniform_constant_buffers &&
+                            buffer.buffer_type == BufferType::Guest && buffer.only_const_reads &&
+                            !buffer.is_written && !buffer.is_formatted &&
+                            buffer.used_types == IR::Type::U32;
     }
 }
 

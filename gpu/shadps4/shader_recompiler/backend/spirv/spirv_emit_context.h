@@ -193,6 +193,8 @@ public:
     Info& info;
     const RuntimeInfo& runtime_info;
     const Profile& profile;
+    /// bbport: float arithmetic is decorated NoContraction (Profile::fragment_contraction).
+    bool exact_fp = true;
     HwStage hw_stage;
     SwStage sw_stage{};
 
@@ -439,6 +441,9 @@ private:
     SpirvAttribute GetAttributeInfo(AmdGpu::NumberFormat fmt, Id id, u32 num_components,
                                     bool output, bool loaded = false, bool array = false);
 
+    /// bbport: a guest constant buffer as a uniform buffer (BufferResource::is_uniform).
+    BufferSpv DefineUniformBuffer();
+    bool uniform_block_decorated = false;
     BufferSpv DefineBuffer(bool is_written, bool is_coherent, u32 elem_shift,
                            BufferType buffer_type, Id data_type);
 

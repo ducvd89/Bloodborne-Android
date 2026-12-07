@@ -7,7 +7,9 @@
 namespace Shader::Backend::SPIRV {
 
 Id Decorate(EmitContext& ctx, IR::Inst* inst, Id op) {
-    ctx.Decorate(op, spv::Decoration::NoContraction);
+    if (ctx.exact_fp) { // bbport: else the driver may fuse (Profile::fragment_contraction)
+        ctx.Decorate(op, spv::Decoration::NoContraction);
+    }
     return op;
 }
 

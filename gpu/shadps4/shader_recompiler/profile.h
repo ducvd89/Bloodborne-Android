@@ -62,6 +62,16 @@ struct Profile {
     /// bbport: the output's aspect ratio is not 16:9 (BbDisplay): vertex shaders snap the UI's
     /// full-screen fills to the output's corners (EmitUiEdgeStretch, push constant motion_param).
     bool ui_edge_stretch{};
+    /// bbport BB_FS_CONTRACT (default on): fragment shaders that do not write depth leave their
+    /// float arithmetic undecorated, so the driver may fuse a multiply and an add into one FMA
+    /// (NoContraction forbade it: more instructions and registers on Adreno). Vertex shaders and
+    /// depth-writing fragment shaders stay exact: positions and depth must match between passes.
+    bool fragment_contraction{};
+    /// bbport BB_UBO (default on where the device allows it): guest buffers a shader only reads
+    /// with scalar constant loads are uniform buffers (64 KiB arrays of dwords) instead of
+    /// storage buffers. Adreno's compiler can load uniform ranges into its constant registers;
+    /// storage buffer reads take the memory path (more instructions, registers and bandwidth).
+    bool uniform_constant_buffers{};
 
     bool operator==(const Profile&) const = default;
 };

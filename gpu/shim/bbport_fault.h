@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <ctime>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -66,6 +67,42 @@ inline std::atomic<std::uint64_t> drains_done{0}, drains_skipped{0};
 /// write fault / announcement path.
 inline std::atomic<std::uint64_t> lock_waits{0}, lock_wait_ns{0}, fault_lock_waits{0},
     fault_lock_wait_ns{0}, lock_sleeps{0};
+/// bbport: the fault path's waits by lock (BB_FRAME_STATS "Fault path waits"): the page manager's
+/// locks, the buffer cache's region locks, the texture cache's lock. Plus the fault invalidations
+/// that skipped the texture cache (no tracked image on the pages, WatchedPages) and all of them.
+enum LockKind : unsigned { KindOther, KindPageManager, KindBufferRegion, KindTextureCache, KindCount };
+inline std::atomic<std::uint64_t> kind_waits[KindCount]{}, kind_wait_ns[KindCount]{};
+inline std::atomic<std::uint64_t> texture_skips{0}, texture_checks{0};
+/// bbport: how long the buffer cache's region locks are held, by holder: [0] the GPU side
+/// (uploads, readbacks and state changes for draws), [1] the write fault path. Count, total,
+/// holds over 1 ms, longest (BB_FRAME_STATS "Buffer region lock holds"). Off unless
+/// BB_LOCK_HOLD_STATS=1: two clock reads per region lock (a diagnosis tool).
+inline std::atomic<std::uint64_t> hold_count[2]{}, hold_ns[2]{}, hold_long[2]{}, hold_max_ns[2]{};
+inline const bool hold_stats = [] {
+    const char* env = std::getenv("BB_LOCK_HOLD_STATS");
+    return env && env[0] == '1';
+}();
+struct HoldEntry {
+    const void* mutex;
+    std::uint64_t start;
+};
+inline constexpr unsigned HoldDepth = 16;
+inline thread_local HoldEntry hold_stack[HoldDepth];
+inline thread_local unsigned hold_depth = 0;
+inline std::uint64_t MonotonicNs() { // async-signal-safe (the fault path runs in a signal handler)
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return std::uint64_t(ts.tv_sec) * 1000000000ull + std::uint64_t(ts.tv_nsec);
+}
+inline void NoteHoldAcquire(const void* mutex) {
+    if (!hold_stats) {
+        return;
+    }
+    if (hold_depth < HoldDepth) {
+        hold_stack[hold_depth] = {mutex, MonotonicNs()};
+    }
+    ++hold_depth;
+}
 /// Set while this thread handles a write fault or announces a write.
 inline thread_local bool in_fault_path = false;
 struct FaultScope {
@@ -77,6 +114,35 @@ struct FaultScope {
         in_fault_path = previous;
     }
 };
+
+inline void NoteHoldRelease(const void* mutex) {
+    if (!hold_stats || hold_depth == 0) {
+        return;
+    }
+    const unsigned stored = hold_depth < HoldDepth ? hold_depth : HoldDepth;
+    for (unsigned i = stored; i-- > 0;) {
+        if (hold_stack[i].mutex != mutex) {
+            continue;
+        }
+        const std::uint64_t ns = MonotonicNs() - hold_stack[i].start;
+        for (unsigned j = i + 1; j < stored; ++j) {
+            hold_stack[j - 1] = hold_stack[j];
+        }
+        --hold_depth;
+        const unsigned role = in_fault_path ? 1 : 0;
+        hold_count[role].fetch_add(1, std::memory_order_relaxed);
+        hold_ns[role].fetch_add(ns, std::memory_order_relaxed);
+        if (ns > 1000000) {
+            hold_long[role].fetch_add(1, std::memory_order_relaxed);
+        }
+        std::uint64_t max = hold_max_ns[role].load(std::memory_order_relaxed);
+        while (ns > max &&
+               !hold_max_ns[role].compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
+        }
+        return;
+    }
+    --hold_depth; // taken while the stack was full: not timed
+}
 
 } // namespace BbFault
 
@@ -95,26 +161,38 @@ inline void CpuPause() {
 /// upload (or for a preempted holder) burned a core in __aarch64_swp1_acq. Async-signal-safe:
 /// write faults take it from the faulting thread's signal handler. BB_FAULT_SPINLOCK=1 spins
 /// without end, as the spin lock did.
-class SleepMutex {
+template <unsigned Kind = BbFault::KindOther>
+class SleepMutexOf {
 public:
-    SleepMutex() = default;
-    SleepMutex(const SleepMutex&) = delete;
-    SleepMutex& operator=(const SleepMutex&) = delete;
+    SleepMutexOf() = default;
+    SleepMutexOf(const SleepMutexOf&) = delete;
+    SleepMutexOf& operator=(const SleepMutexOf&) = delete;
 
     void lock() {
         std::uint32_t expected = 0;
-        if (state.compare_exchange_strong(expected, 1, std::memory_order_acquire,
-                                          std::memory_order_relaxed)) [[likely]] {
-            return;
+        if (!state.compare_exchange_strong(expected, 1, std::memory_order_acquire,
+                                           std::memory_order_relaxed)) [[unlikely]] {
+            LockSlow();
         }
-        LockSlow();
+        if constexpr (Kind == BbFault::KindBufferRegion) {
+            BbFault::NoteHoldAcquire(this);
+        }
     }
     [[nodiscard]] bool try_lock() {
         std::uint32_t expected = 0;
-        return state.compare_exchange_strong(expected, 1, std::memory_order_acquire,
-                                             std::memory_order_relaxed);
+        const bool locked = state.compare_exchange_strong(expected, 1, std::memory_order_acquire,
+                                                          std::memory_order_relaxed);
+        if constexpr (Kind == BbFault::KindBufferRegion) {
+            if (locked) {
+                BbFault::NoteHoldAcquire(this);
+            }
+        }
+        return locked;
     }
     void unlock() {
+        if constexpr (Kind == BbFault::KindBufferRegion) {
+            BbFault::NoteHoldRelease(this);
+        }
         if (state.exchange(0, std::memory_order_release) == 2) {
             syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(&state), FUTEX_WAKE_PRIVATE, 1,
                     nullptr, nullptr, 0);
@@ -144,6 +222,8 @@ private:
         if (BbFault::in_fault_path) {
             BbFault::fault_lock_waits.fetch_add(1, std::memory_order_relaxed);
             BbFault::fault_lock_wait_ns.fetch_add(ns, std::memory_order_relaxed);
+            BbFault::kind_waits[Kind].fetch_add(1, std::memory_order_relaxed);
+            BbFault::kind_wait_ns[Kind].fetch_add(ns, std::memory_order_relaxed);
         }
     }
     [[gnu::noinline]] void LockSlow() {
@@ -173,6 +253,7 @@ private:
 
     std::atomic<std::uint32_t> state{0};
 };
+using SleepMutex = SleepMutexOf<>;
 static_assert(sizeof(SleepMutex) == 4);
 
 } // namespace Common

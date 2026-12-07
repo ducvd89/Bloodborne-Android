@@ -793,7 +793,7 @@ struct PageManager::Impl {
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
     using LockType = Common::AdaptiveMutex;
 #else
-    using LockType = Common::SleepMutex;
+    using LockType = Common::SleepMutexOf<BbFault::KindPageManager>; // bbport: waits by lock
 #endif
     std::array<LockType, NUM_ADDRESS_LOCKS> locks{};
 };

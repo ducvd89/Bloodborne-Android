@@ -61,7 +61,7 @@ using Shader::SwStage;
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
 
 constexpr static std::array DescriptorHeapSizes = {
-    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
+    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 8192}, // bbport: constant buffers (BB_UBO)
     vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 8192},
     vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, 8192},
     vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 1024},
@@ -824,7 +824,47 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .buffer_copy_shader_hash = Game::BufferCopyShader(),
         // bbport: another aspect ratio than 16:9 (part of the profile the shader cache is checked against).
         .ui_edge_stretch = BbDisplay::NonNative(),
+        // bbport BB_FS_CONTRACT=0: fragment shaders exact as before (part of the cache's profile).
+        .fragment_contraction = [] {
+            const char* env = std::getenv("BB_FS_CONTRACT");
+            return !(env && env[0] == '0');
+        }(),
     };
+    // bbport BB_UBO=0: constant buffers stay storage buffers. Uniform buffers need std430 blocks,
+    // a 64 KiB range, and an offset alignment the storage alignment the bindings use already
+    // satisfies; never with paged buffers (their descriptor is a storage page table record).
+    // The uniform offset alignment is met by binding at it and adding the rest in the shader
+    // (DefineBufferProperties): a power of two under 256, the push data's 8 bits per offset.
+    const vk::DeviceSize uniform_align = instance.UniformMinAlignment();
+    const vk::DeviceSize storage_align = instance.StorageMinAlignment();
+    const char* why_not_uniform = [&]() -> const char* {
+        const char* env = std::getenv("BB_UBO");
+        if (env && env[0] == '0') {
+            return "BB_UBO=0";
+        }
+        if (!instance.IsUniformBufferStandardLayoutSupported()) {
+            return "no uniformBufferStandardLayout";
+        }
+        if (instance.MaxUniformBufferRange() < 65536) {
+            return "uniform range under 64 KiB";
+        }
+        if (uniform_align == 0 || uniform_align >= 256 || (uniform_align & (uniform_align - 1))) {
+            return "uniform offset alignment";
+        }
+        if (profile.paged_buffers) {
+            return "paged buffers (BB_LAYER_MEMORY)";
+        }
+        return nullptr;
+    }();
+    profile.uniform_constant_buffers = why_not_uniform == nullptr;
+    std::printf("GPU: constant buffers as uniform buffers: %s%s (BB_UBO; uniform range %llu, "
+                "alignment uniform %llu storage %llu); fragment FMA fusion %s (BB_FS_CONTRACT)\n",
+                profile.uniform_constant_buffers ? "on" : "off: ",
+                why_not_uniform ? why_not_uniform : "",
+                (unsigned long long)instance.MaxUniformBufferRange(),
+                (unsigned long long)uniform_align, (unsigned long long)storage_align,
+                profile.fragment_contraction ? "on" : "off");
+
     // bbport: several pipeline compiles at once lose the device on Turnip: one at a time there.
     serialize_compiles = instance.GetDriverID() == vk::DriverId::eMesaTurnip;
     gpl = std::make_unique<GplLibraries>(instance.IsGraphicsPipelineLibrarySupported());

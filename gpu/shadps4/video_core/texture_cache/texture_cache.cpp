@@ -26,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "bbport_fault.h"
 #include "video_core/texture_cache/tile_manager.h"
 
 namespace VideoCore {
@@ -220,7 +221,20 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
 }
 
 void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
-    std::scoped_lock lock{mutex};
+    // bbport: a wait for the lock on the write fault path is counted (BbFault::kind_waits).
+    std::unique_lock lock{mutex, std::try_to_lock};
+    if (!lock.owns_lock()) {
+        const auto start = std::chrono::steady_clock::now();
+        lock.lock();
+        if (BbFault::in_fault_path) {
+            BbFault::kind_waits[BbFault::KindTextureCache].fetch_add(1, std::memory_order_relaxed);
+            BbFault::kind_wait_ns[BbFault::KindTextureCache].fetch_add(
+                u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count()),
+                std::memory_order_relaxed);
+        }
+    }
     const auto pages_start = PageManager::GetPageAddr(addr);
     const auto pages_end = PageManager::GetNextPageAddr(addr + size - 1);
     ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
@@ -1274,7 +1288,8 @@ void TextureCache::TrackImage(ImageId image_id) {
         // Re-track the whole image
         image.track_addr = image_begin;
         image.track_addr_end = image_end;
-        tracker.UpdatePageWatchers<1>(image_begin, image.info.guest_size);
+    watched_pages.Add(image_begin, image.info.guest_size, 1); // bbport: counted before the pages are protected
+    tracker.UpdatePageWatchers<1>(image_begin, image.info.guest_size);
     } else {
         if (image_begin < image.track_addr) {
             TrackImageHead(image_id);
@@ -1297,6 +1312,7 @@ void TextureCache::TrackImageHead(ImageId image_id) {
     ASSERT(image.track_addr != 0 && image_begin < image.track_addr);
     const auto size = image.track_addr - image_begin;
     image.track_addr = image_begin;
+    watched_pages.Add(image_begin, size, 1); // bbport: counted before the pages are protected
     tracker.UpdatePageWatchers<1>(image_begin, size);
 }
 
@@ -1313,6 +1329,7 @@ void TextureCache::TrackImageTail(ImageId image_id) {
     const auto addr = image.track_addr_end;
     const auto size = image_end - image.track_addr_end;
     image.track_addr_end = image_end;
+    watched_pages.Add(addr, size, 1); // bbport: counted before the pages are protected
     tracker.UpdatePageWatchers<1>(addr, size);
 }
 
@@ -1327,6 +1344,7 @@ void TextureCache::UntrackImage(ImageId image_id) {
     image.track_addr_end = 0;
     if (size != 0) {
         tracker.UpdatePageWatchers<false>(addr, size);
+        watched_pages.Add(addr, size, -1); // bbport: after they are unprotected
     }
 }
 
@@ -1346,6 +1364,7 @@ void TextureCache::UntrackImageHead(ImageId image_id) {
         MarkAsMaybeDirty(image_id, image);
     }
     tracker.UpdatePageWatchers<false>(image_begin, size);
+    watched_pages.Add(image_begin, size, -1); // bbport: after they are unprotected
 }
 
 void TextureCache::UntrackImageTail(ImageId image_id) {
@@ -1365,6 +1384,7 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
         MarkAsMaybeDirty(image_id, image);
     }
     tracker.UpdatePageWatchers<false>(addr, size);
+    watched_pages.Add(addr, size, -1); // bbport: after they are unprotected
 }
 
 void TextureCache::GarbageCollectImages() {
