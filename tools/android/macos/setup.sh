@@ -16,8 +16,9 @@ echo "== Homebrew packages"
 brew install -q bash openjdk@17 cmake ninja pkgconf glslang ripgrep coreutils boost robin-map
 source tools/android/macos/env.sh
 
-echo "== Pillow (python3)"
-python3 -c 'import PIL' 2>/dev/null || python3 -m pip install -q --user pillow
+echo "== Pillow (the python3 on PATH after env.sh: Homebrew's when it has one)"
+python3 -c 'import PIL' 2>/dev/null || brew install -q pillow || python3 -m pip install -q --user pillow
+python3 -c 'import PIL' || { echo "No Pillow for $(command -v python3)" >&2; exit 1; }
 
 echo "== Android SDK in $BB_ANDROID_SDK"
 sdkmanager=$(command -v sdkmanager || true)
