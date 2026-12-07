@@ -23,6 +23,8 @@
 
 A port of Bloodborne (PS4, **v1.09**), not an emulator. Experimental. You need your own copy of the game.
 
+> **New in 2.4.1: less CPU work, a cooler phone.** Pages the game rewrites every frame stay writable instead of trapping each write (on the AYN Thor about 8% less CPU time for the game at the same frame rate), the GPU library is built with link-time optimization, and pixel shaders let the driver fuse arithmetic. Updates in place from 2.4.0.
+
 > **New in 2.4.0: fewer shader stutters and faster starts.** The GPU driver's compiled pipelines are kept between sessions, the pipelines you used last time are prepared on several threads before the game starts (the rest in the background), and on Qualcomm's own driver the GPU clock no longer drops between frames while the phone is cool. The game now pauses only when it is not on screen: touching the Thor's second screen no longer pauses it. Updates in place from 2.3.0.
 
 > **New in 2.3.0: Bloodframe 2.0 with MAKO-FG, and a new signing key.** Bloodframe can now run MAKO-FG, a frame generation model included with the app that needs no `Lossless.dll` (Menu → Bloodframe → Model). The bundled Adreno driver is now Turnip Gen8 V39. **2.3.0 is signed with a new key: uninstall the old app and install this one** (back up your saves first with Menu → Back up saves); see the release notes.
