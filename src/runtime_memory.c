@@ -842,7 +842,7 @@ void *runtime_low_map(size_t size, int prot) {
  * 4096 resource sharps read by the draw-preparation workers,
  * 8192 prepared draws from the draw-preparation workers,
  * 16384 small read-only buffer copies on the recording thread,
- * 32768 hot pages (opt-in with BB_HOT_PAGES=1),
+ * 32768 hot pages (on by default; BB_HOT_PAGES=0 turns them off),
  * 65536 unprotect the 256 KiB window around a guest write fault (BB_FAULT_WINDOW KiB),
  * 131072 large guest memory copies split across copy threads (BB_COPY_THREADS),
  * 262144 with BB_ASYNC_FENCES=1: wait for guest copies at fences again,

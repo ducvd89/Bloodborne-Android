@@ -132,6 +132,9 @@ inline std::array<std::atomic<std::uint64_t>, 4> range_allocators{}, range_live{
 /// expired and refused by the cap since the start.
 inline std::atomic<std::int64_t> hot_pages{0};
 inline std::atomic<std::uint64_t> hot_promoted{0}, hot_expired{0}, hot_refused{0};
+/// bbport: why window faults did not promote (RegionManager::NoteWindowFault): calls, a streak still
+/// short, a window with no page to add (all GPU-modified or hot already).
+inline std::atomic<std::uint64_t> hot_window_faults{0}, hot_short{0}, hot_empty{0};
 /// Bumped wherever the guest may have written data the GPU reads next: a submission, a wait on a label
 /// the guest writes, a flip. A hot page is uploaded again once per epoch (RegionManager::RefreshHot).
 inline std::atomic<std::uint32_t> hot_epoch{0};

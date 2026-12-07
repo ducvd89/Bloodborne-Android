@@ -323,11 +323,13 @@ private:
     //    pages the GPU writes leave it at once (ChangeRegionState<GPU, true>).
     // All of this state is under the region lock; the lock-free readers use HotRefreshDue.
     static bool HotPagesEnabled() {
-        // bbport: opt-in (BB_HOT_PAGES=1) until it has been tested on a device; off is today's
-        // write tracking.
+        // bbport: on by default (BB_HOT_PAGES=0 turns it off). Measured on the AYN Thor standing
+        // at one spot: 8 MiB of hot pages (the default cap) took the game process from 3.96 to
+        // 3.65 busy cores at the same frame rate, for 0.6 MB more uploads per stats window; a
+        // 32 MiB cap uploaded five times as much and cost frames.
         static const bool enabled = [] {
             const char* env = std::getenv("BB_HOT_PAGES");
-            return env && env[0] == '1';
+            return !(env && env[0] == '0');
         }();
         return enabled && !BbToggle::Disabled(BbToggle::HotPages);
     }
@@ -341,6 +343,11 @@ private:
     static u8 HotStreak() {
         static const u8 streak = static_cast<u8>(std::clamp<u64>(EnvValue("BB_HOT_STREAK", 3), 1, 255));
         return streak;
+    }
+    /// Frames between two faults of a window that still continue its streak.
+    static u32 HotGap() {
+        static const u32 gap = static_cast<u32>(std::clamp<u64>(EnvValue("BB_HOT_GAP", 4), 1, 60));
+        return gap;
     }
     /// All regions together, in pages.
     static s64 HotCapPages() {
@@ -464,11 +471,16 @@ private:
         if (state.streak != 0 && state.last_frame == frame) {
             return; // one fault a frame is enough
         }
-        state.streak = state.streak != 0 && state.last_frame + 1 == frame
+        BbStats::hot_window_faults.fetch_add(1, std::memory_order_relaxed);
+        // bbport: "consecutive" allows a gap of up to BB_HOT_GAP frames (4): the game's per-frame
+        // buffers rotate through two or three copies, so a window faults every second or third
+        // frame, and a streak of strictly consecutive frames never formed (0 windows promoted).
+        state.streak = state.streak != 0 && frame - state.last_frame <= HotGap()
                            ? static_cast<u8>(std::min<u32>(state.streak + 1u, 255u))
                            : u8{1};
         state.last_frame = frame;
         if (state.streak < HotStreak()) {
+            BbStats::hot_short.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         state.streak = 0; // promoted or refused: a new streak before the next try
@@ -477,6 +489,7 @@ private:
                                std::min<size_t>(begin + window_pages, NUM_PAGES_PER_REGION));
         const size_t n = CountPages(added);
         if (n == 0) {
+            BbStats::hot_empty.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         // The cap holds over all regions: reserve the pages in the global count or refuse.

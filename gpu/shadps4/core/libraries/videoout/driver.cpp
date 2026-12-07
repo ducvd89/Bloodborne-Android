@@ -901,6 +901,17 @@ void VideoOutDriver::Flip(const Request& req) {
             const u32 epoch = BbStats::hot_epoch.load(), d_epochs = epoch - win_epoch; // u32 wraps
             win_epoch = epoch;
             const long long hot_pages = BbStats::hot_pages.load();
+            {
+                // bbport: what became of the window faults (RegionManager::NoteWindowFault).
+                const u64 noted = BbStats::hot_window_faults.exchange(0),
+                          short_streak = BbStats::hot_short.exchange(0),
+                          empty = BbStats::hot_empty.exchange(0);
+                std::printf("Hot pages: %.0f/s window faults noted (first of a frame), %.0f/s with a "
+                            "streak still short, %.0f/s with nothing to add (GPU-modified or hot), "
+                            "%llu promoted, %llu refused in this window\n",
+                            noted / window, short_streak / window, empty / window,
+                            (unsigned long long)d_promoted, (unsigned long long)d_refused);
+            }
             std::printf("Frame stats: %.1f FPS, worst frame %.1f ms (vblank %u Hz); "
                         "%u shader/pipeline compiles, %.1f ms; %llu recorder syncs; "
                         "%.0f write faults/s, %lld hot pages (%.1f MiB; +%llu/-%llu windows, %llu "
