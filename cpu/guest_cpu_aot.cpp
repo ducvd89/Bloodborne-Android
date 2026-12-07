@@ -1092,6 +1092,7 @@ __attribute__((visibility("default"))) void bbaot_crash_report(const void* ucont
 }
 
 uintptr_t guest_cpu_host_pc(const void* ucontext) { return bbnative::HostPc(ucontext); }
+uintptr_t guest_cpu_image_base(void) { return E.base; }
 int guest_cpu_handle_fault(int sig, siginfo_t* info, void* ucontext) {
     // x86 `lock` operations may be unaligned; the units' LSE atomics fault when they cross 16 bytes: emulated, and the unit
     // goes on after the instruction.

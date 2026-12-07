@@ -16,7 +16,12 @@
 
 int guest_cpu_is_native(void) { return 1; }
 void guest_cpu_init(void *(*map)(size_t size, int prot)) { (void)map; }
-void guest_cpu_code(uintptr_t base, size_t size) { (void)base; (void)size; }
+static uintptr_t image_base;
+void guest_cpu_code(uintptr_t base, size_t size) {
+    (void)size;
+    if (!image_base) image_base = base; /* the first range is the game's image (probe.c) */
+}
+uintptr_t guest_cpu_image_base(void) { return image_base; }
 void guest_cpu_set_panic_text(size_t (*get)(char *out, size_t size)) { (void)get; }
 uintptr_t guest_cpu_host_function(void *fn) { return (uintptr_t)fn; }
 uint64_t guest_cpu_call(uintptr_t fn, unsigned count, const uint64_t *args) {

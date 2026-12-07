@@ -30,6 +30,11 @@ typedef struct { uint64_t gpr[GUEST_GPRS]; uint64_t rip; } GuestRegs;
 void guest_cpu_init(void *(*map)(size_t size, int prot));
 /* Guest code lives in [base, base + size) (the image, import traps). */
 void guest_cpu_code(uintptr_t base, size_t size);
+/* The game's image: the base of the first guest_cpu_code range (0 before it). Guest addresses
+ * minus this are the eboot's own addresses (its ELF vaddrs, as the patch files and the AOT
+ * library's units use). The image is mapped where runtime_low_map put it, not at a fixed
+ * address. */
+uintptr_t guest_cpu_image_base(void);
 /* The guest-callable address of host function `fn` (SysV ABI on the guest side, at most 14
  * integer arguments and 8 vector arguments; no structures by value, no va_list). */
 uintptr_t guest_cpu_host_function(void *fn);
