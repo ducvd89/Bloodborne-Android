@@ -830,7 +830,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             return !(env && env[0] == '0');
         }(),
     };
-    // bbport BB_UBO=0: constant buffers stay storage buffers. Uniform buffers need std430 blocks,
+    // bbport BB_UBO=1: constant buffers as uniform buffers. Uniform buffers need std430 blocks,
     // a 64 KiB range, and an offset alignment the storage alignment the bindings use already
     // satisfies; never with paged buffers (their descriptor is a storage page table record).
     // The uniform offset alignment is met by binding at it and adding the rest in the shader
@@ -838,9 +838,11 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     const vk::DeviceSize uniform_align = instance.UniformMinAlignment();
     const vk::DeviceSize storage_align = instance.StorageMinAlignment();
     const char* why_not_uniform = [&]() -> const char* {
+        // Off unless BB_UBO=1: on the Thor (Turnip, Adreno 740) it cost frames standing at one
+        // spot (32.8 against 34.5 FPS with storage buffers).
         const char* env = std::getenv("BB_UBO");
-        if (env && env[0] == '0') {
-            return "BB_UBO=0";
+        if (!(env && env[0] == '1')) {
+            return "BB_UBO=1 turns it on";
         }
         if (!instance.IsUniformBufferStandardLayoutSupported()) {
             return "no uniformBufferStandardLayout";

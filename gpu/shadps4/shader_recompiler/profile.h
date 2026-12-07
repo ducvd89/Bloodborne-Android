@@ -67,7 +67,7 @@ struct Profile {
     /// (NoContraction forbade it: more instructions and registers on Adreno). Vertex shaders and
     /// depth-writing fragment shaders stay exact: positions and depth must match between passes.
     bool fragment_contraction{};
-    /// bbport BB_UBO (default on where the device allows it): guest buffers a shader only reads
+    /// bbport BB_UBO=1 (off by default: slower on Turnip; where the device allows it): guest buffers a shader only reads
     /// with scalar constant loads are uniform buffers (64 KiB arrays of dwords) instead of
     /// storage buffers. Adreno's compiler can load uniform ranges into its constant registers;
     /// storage buffer reads take the memory path (more instructions, registers and bandwidth).
