@@ -14,6 +14,7 @@ version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' tools/android/fron
 if [[ ${BB_TEST_BUILD:-0} == 1 ]]; then
     version=$version-test.$(git rev-parse --short=7 HEAD)
     export BB_VERSION_NAME=$version
+    export BB_DEBUGGABLE=1 # adb shell run-as reads its logs (build_frontend.sh)
 fi
 apk=out/release/${BB_APK_NAME:-Bloodborne-$version}.apk
 # The three GPU drivers the app carries (build_frontend.sh puts them in the APK): downloaded and checked here so a

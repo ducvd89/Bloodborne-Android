@@ -122,7 +122,11 @@ if [[ -n ${BB_VERSION_NAME:-} ]]; then
     sed "s/android:versionName=\"[^\"]*\"/android:versionName=\"$BB_VERSION_NAME\"/" tools/android/frontend/AndroidManifest.xml > "$manifest"
     grep -q "android:versionName=\"$BB_VERSION_NAME\"" "$manifest" || { echo "BB_VERSION_NAME did not apply to the manifest" >&2; exit 1; }
 fi
-"$build_tools/aapt" package -f -M "$manifest" \
+# BB_DEBUGGABLE=1 (test builds, build_release_apk.sh): android:debuggable, so `adb shell run-as` can read
+# the game's logs in the app's files. Never for a release.
+debug_args=()
+[[ ${BB_DEBUGGABLE:-0} == 1 ]] && debug_args=(--debug-mode)
+"$build_tools/aapt" package -f -M "$manifest" "${debug_args[@]}" \
     -S "$out/res" -A "$out/assets" -I "$android_jar" -0 payload -0 zip -F "$out/unsigned.apk"
 python3 - "$out" <<'PY'
 import sys, zipfile
