@@ -23,6 +23,8 @@
 
 A port of Bloodborne (PS4, **v1.09**), not an emulator. Experimental. You need your own copy of the game.
 
+> **New in 2.4.2: Infinite Health for you only, a log for black screens, and Turnip Gen8 V39 Patched.** With the Infinite Health cheat on, hostile human NPCs and hunters (Father Gascoigne, Henryk) can be defeated again: only your HP is refilled. If the game shows no picture 90 seconds after it starts, the log now records where each of its threads is, so a black screen can be reported with Menu → Report a problem. The bundled Adreno driver is now StevenMXZ's Turnip Gen8 V39 Patched (installed on the first start). No native code rebuild is needed. Updates in place from 2.4.1.
+
 > **New in 2.4.1: less CPU work, a cooler phone.** Pages the game rewrites every frame stay writable instead of trapping each write (on the AYN Thor about 8% less CPU time for the game at the same frame rate), the GPU library is built with link-time optimization, and pixel shaders let the driver fuse arithmetic. Updates in place from 2.4.0.
 
 > **New in 2.4.0: fewer shader stutters and faster starts.** The GPU driver's compiled pipelines are kept between sessions, the pipelines you used last time are prepared on several threads before the game starts (the rest in the background), and on Qualcomm's own driver the GPU clock no longer drops between frames while the phone is cool. The game now pauses only when it is not on screen: touching the Thor's second screen no longer pauses it. Updates in place from 2.3.0.
