@@ -54,6 +54,11 @@ void bbgpu_exit_report(void);
  * got `name` (the runtime's guest threads), which joins the hint session when it is a frame-critical one. */
 void bbgpu_adpf_register_main(void);
 void bbgpu_adpf_thread_named(const char *name);
+/* Infinite health for the local player only, refilled once a frame by the frame rate hooks
+ * (bbport_cheats.cpp); probe.c's cheat_poller switches it when bbgpu_frame_hooks_installed(). */
+void bbgpu_cheat_health(int on);
+/* Frames sent to the presenter so far (the stall dump waits for the first). */
+uint64_t bbgpu_flip_count(void);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned bbgpu_symbol_count(void);
 #ifdef __cplusplus

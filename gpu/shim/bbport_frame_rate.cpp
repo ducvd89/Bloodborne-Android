@@ -25,6 +25,7 @@
 // down to 20 FPS).
 #include "common/types.h"
 #include "bbport_frame_rate.h"
+#include "bbport_cheats.h"
 #include "bbport_guest_code.h"
 #include "bbport_hook_sites.h"
 #include "bbport_patch_notes.h"
@@ -125,6 +126,7 @@ void PS4_SYSV_ABI FrameStep(u64 pacer) {
         return env && *env ? std::strtof(env, nullptr) : -1.0f;
     }();
     live->cloth = cloth_override > 0.0f ? cloth_override : cloth_hooked ? 1.0f : std::clamp(frames, 0.5f, 1.0f);
+    BbCheats::OnFrame(); // Infinite Health, the local player only (bbport_cheats.cpp)
 }
 
 // ---- Redirected constants: instruction (its RIP-relative operand), the constant, the value ----

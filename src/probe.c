@@ -571,6 +571,76 @@ static void watchdog(int sig, siginfo_t *info, void *context) {
     usleep(100000);
     _exit(128 + sig);
 }
+#ifndef _WIN32
+/* Stall dump (issue #249: a black screen, one thread spinning, no way to attach a debugger on an
+ * unrooted phone): when no frame has been shown BB_STALL_DUMP seconds (90; 0: off) after the
+ * game's code starts, the log gets each thread's name, state and CPU time, then its frames (the
+ * watchdog's SIGUSR2 dump: guest RIP, image offset, rbp chain), once; then three more samples a
+ * second apart of the threads still running, so a loop shows the range it spins in. The game
+ * keeps running: a first start that is only slow carries on. */
+static void stall_threads(int running_only) {
+    int dir=open("/proc/self/task",O_RDONLY|O_DIRECTORY);
+    if (dir<0) return;
+    const long ticks=sysconf(_SC_CLK_TCK)>0 ? sysconf(_SC_CLK_TCK) : 100;
+    char buffer[4096];
+    long n;
+    pid_t self=gettid();
+    while ((n=syscall(SYS_getdents64,dir,buffer,sizeof(buffer)))>0)
+        for (long at=0; at<n;) {
+            struct { uint64_t ino; int64_t off; unsigned short reclen; unsigned char type; char name[]; } *d=(void *)(buffer+at);
+            at+=d->reclen;
+            pid_t tid=(pid_t)strtol(d->name,NULL,10);
+            if (tid<=0 || tid==self) continue;
+            char path[64], stat[512]="", name[64]="?", state='?';
+            unsigned long user=0, sys=0;
+            snprintf(path,sizeof(path),"/proc/self/task/%d/stat",(int)tid);
+            FILE *f=fopen(path,"r");
+            if (f) { size_t got=fread(stat,1,sizeof(stat)-1,f); stat[got]=0; fclose(f); }
+            char *open_paren=strchr(stat,'('), *close_paren=strrchr(stat,')');
+            if (open_paren && close_paren && close_paren>open_paren) {
+                snprintf(name,sizeof(name),"%.*s",(int)(close_paren-open_paren-1),open_paren+1);
+                /* stat fields 3 (state), 4-13, 14 (utime), 15 (stime) */
+                sscanf(close_paren+1," %c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu",&state,&user,&sys);
+            }
+            if (running_only && state!='R') continue;
+            printf("  tid=%016llx %s: state %c, CPU %.1f s\n",(unsigned long long)tid,name,state,(double)(user+sys)/ticks);
+            fflush(stdout);
+            syscall(SYS_tgkill,getpid(),tid,SIGUSR2);
+            usleep(20000);
+        }
+    close(dir);
+}
+static void *stall_watch(void *arg) {
+    pthread_setname_np(pthread_self(),"bb:StallDump");
+    const unsigned seconds=(unsigned)(uintptr_t)arg;
+    struct timespec left={(time_t)seconds,0};
+    while (nanosleep(&left,&left) && errno==EINTR) {}
+    /* BB_STALL_DUMP_ALWAYS=1 (diagnostics): the dump also when frames were shown, to try it. */
+    const char *always=getenv("BB_STALL_DUMP_ALWAYS");
+    if (bbgpu_flip_count() && !(always && always[0]=='1')) return NULL;
+    printf("Stall: no frame shown %u s after the game's code started (BB_STALL_DUMP=0 turns this off); "
+           "the threads (name, state, CPU time) and their frames:\n",seconds);
+    stall_threads(0);
+    for (int i=2; i<=4; ++i) {
+        sleep(1);
+        printf("Stall: sample %d of 4, the threads running now:\n",i);
+        stall_threads(1);
+    }
+    printf("Stall: end of the dump (frames shown since: %" PRIu64 "); the game keeps running\n",bbgpu_flip_count());
+    fflush(stdout);
+    return NULL;
+}
+static void start_stall_watch(void) {
+    const char *env=getenv("BB_STALL_DUMP");
+    const unsigned seconds=env ? (unsigned)strtoul(env,NULL,10) : 90;
+    if (!seconds) { puts("Stall dump: off (BB_STALL_DUMP=0)"); return; }
+    pthread_t thread;
+    if (pthread_create(&thread,NULL,stall_watch,(void *)(uintptr_t)seconds)==0) {
+        pthread_detach(thread);
+        printf("Stall dump: on, when no frame is shown %u s after this line (BB_STALL_DUMP)\n",seconds);
+    }
+}
+#endif
 /* param.sfo lookup: string or integer value of key, 0 when absent. */
 static int sfo_value(const char *path, const char *key, char *text, size_t text_size, uint32_t *number) {
     FILE *f=fopen(path,"rb");
@@ -613,6 +683,11 @@ static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t 
  * online (BB_ONLINE=1) has them forced off for the whole session: the flags are zeroed once and the
  * file is never read, so nothing turns them on until the game restarts offline. */
 enum { CheatFlags = 0x56d3f00, CheatCount = 2 };
+/* Infinite health (issue #247): cheats.bin's health hook refills every player-class character, the
+ * human NPCs and hunters too. Its cave is compiled into every libbbaot.so, so it stays as it is with
+ * its flag at 0, and the frame rate hooks refill the local player only (gpu/shim/bbport_cheats.cpp).
+ * Without them (BB_FRAME_HOOKS=0, or a site differs) the old flag: every character, as before. */
+static int health_by_frame;
 static void *cheat_poller(void *arg) {
     const char *path = arg;
     char last[CheatCount + 1] = "";
@@ -626,8 +701,10 @@ static void *cheat_poller(void *arg) {
         }
         if (strcmp(now, last) != 0) {
             for (int i = 0; i < CheatCount; ++i)
-                __atomic_store_n(image + CheatFlags + i, (unsigned char)(now[i] == '1'), __ATOMIC_RELAXED);
-            printf("Cheats: infinite health %s, infinite items %s\n", now[0] == '1' ? "on" : "off",
+                __atomic_store_n(image + CheatFlags + i, (unsigned char)(now[i] == '1' && !(i == 0 && health_by_frame)), __ATOMIC_RELAXED);
+            if (health_by_frame) bbgpu_cheat_health(now[0] == '1');
+            printf("Cheats: infinite health %s, infinite items %s\n",
+                   now[0] != '1' ? "off" : health_by_frame ? "on (the player only)" : "on (every character: no frame hooks)",
                    now[1] == '1' ? "on" : "off");
             fflush(stdout);
             memcpy(last, now, sizeof(last));
@@ -652,6 +729,7 @@ static void start_cheats(Segment *segments, uint64_t ns) {
         fflush(stdout);
         return;
     }
+    health_by_frame = gpu_enabled && bbgpu_frame_hooks_installed();
     pthread_t thread;
     if (pthread_create(&thread, NULL, cheat_poller, (void *)path) == 0) pthread_detach(thread);
 }
@@ -1020,6 +1098,9 @@ int main(int argc, char **argv) {
     runtime_net_start(); /* online sessions start with the game */
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
     entered_game=1;
+#ifndef _WIN32
+    if (gpu_enabled) start_stall_watch();
+#endif
     /* Static: the host stack may lie above 47-bit guest addresses (arm64 hosts). */
     static struct { uint64_t argc; const char *argv[2]; } params = {1, {"/app0/eboot.bin", NULL}};
 #ifdef _WIN32

@@ -100,6 +100,8 @@ inline bool Experiment(std::uint64_t bit) {
 } // namespace BbToggle
 
 namespace BbStats {
+/// Frames sent to the presenter (VideoOutDriver::Flip): the stall dump (bb-probe) waits for the first.
+inline std::atomic<std::uint64_t> flips{0};
 /// Guest writes caught by page protection, and pages currently left unprotected as hot.
 inline std::atomic<std::uint64_t> tracker_faults{0};
 /// Writes the GPU side heard of from the writers (libc copies over watched pages, no write tracking).
