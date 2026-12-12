@@ -1,7 +1,7 @@
 package com.ducvd89.bloodborne;
 
 /** The GPU drivers inside the APK (assets/drivers/<zip>, tools/android/fetch_bundled_drivers.sh pins and
- *  packs them), one per GPU family: StevenMXZ's Turnip Gen8 V39 for every Adreno (6xx/7xx too; V37 played
+ *  packs them), one per GPU family: StevenMXZ's Turnip Gen8 V39 Patched for every Adreno (6xx/7xx too; V37 played
  *  on the AYN Thor's Adreno 740), PanVK for Mali. Other builds are download options (DriverCatalog). The automatic
  *  choice (AutoDriver) installs the one for the phone's family through DriverManager when no installed driver was
  *  made from that zip. */
@@ -16,8 +16,8 @@ final class BundledDrivers {
     }
 
     private static final Spec[] ALL={
-        new Spec(GpuFamily.MAIN,"Turnip_Gen8_V39.zip","Turnip Gen8 V39 (Adreno 6xx/7xx)",28),
-        new Spec(GpuFamily.GEN8,"Turnip_Gen8_V39.zip","Turnip Gen8 V39 (Adreno 8xx)",28),
+        new Spec(GpuFamily.MAIN,"Turnip_Gen8_V39_Patched.zip","Turnip Gen8 V39 Patched (Adreno 6xx/7xx)",28),
+        new Spec(GpuFamily.GEN8,"Turnip_Gen8_V39_Patched.zip","Turnip Gen8 V39 Patched (Adreno 8xx)",28),
         new Spec(GpuFamily.MALI,"PanVK-android-v3.2-universal-2a9358a.zip","PanVK 3.2 (Mali)",35),
     };
 
