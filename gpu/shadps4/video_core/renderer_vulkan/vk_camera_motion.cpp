@@ -11,6 +11,7 @@
 
 #include "video_core/host_shaders/camera_motion_comp.h"
 #include "video_core/host_shaders/camera_motion_debug_comp.h"
+#include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -357,6 +358,29 @@ void CameraMotion::CommitFrameCamera() {
     previous = current;
     current = pass_camera;
     committed = true;
+    // A cut (a cutscene's next shot): the upscaler drops its history on this frame (FSR guides,
+    // "Camera jump cuts"). Upstream 0.8, from CharlExMachina/pera-bloodborne b5d7ae51 by Carlos
+    // Eduardo Perez Villanueva.
+    static const std::array<float, 2> cut_at = [] {
+        std::array<float, 2> at{2.0f, 45.0f};
+        if (const char* env = std::getenv("BB_CAMERA_CUT")) {
+            if (std::sscanf(env, "%f,%f", &at[0], &at[1]) < 1 || at[0] <= 0.0f) {
+                at = {};
+            }
+        }
+        return at;
+    }();
+    cut = false;
+    if (previous.valid && current.valid && cut_at[0] > 0.0f) {
+        const auto step = Motion::MeasureCameraStep(previous.inv_view, current.inv_view);
+        cut = Motion::IsCameraCut(step, cut_at[0], cut_at[1]);
+        static u64 cuts = 0;
+        if (cut && (++cuts <= 3 || (cuts & (cuts - 1)) == 0)) {
+            std::printf("Camera motion: camera cut (moved %.2f, turned %.1f degrees), upscaler "
+                        "history reset (%llu so far)\n",
+                        step.moved, step.turned, static_cast<unsigned long long>(cuts));
+        }
+    }
 }
 
 void CameraMotion::OnDisplayPass(VideoCore::ImageId frame) {
@@ -380,6 +404,7 @@ void CameraMotion::OnDisplayPass(VideoCore::ImageId frame) {
     frame_has_camera = false;
     pass_has_camera = false;
     committed = false;
+    cut = false;
     frame_gbuffer_passes = 0;
     depth_id = {};
 }

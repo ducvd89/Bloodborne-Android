@@ -2586,9 +2586,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     set_writes.clear();
     buffer_infos.clear();
     image_infos.clear();
-    // bbport: G-buffer passes sample material textures for a scene rendered below the output
-    // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
-    // log2(render / output)). Shadows, post-processing and UI keep the guest's bias.
+    // bbport: G-buffer passes sample material textures with the temporal upscaler's negative
+    // bias, so it restores the detail of the output's mip level (FSR guides: log2(render /
+    // output) - 1; TemporalUpscaler::SceneMipBias). Shadows, post-processing and UI keep the
+    // guest's bias.
     sampler_lod_bias = 0.0f;
     pipeline_is_compute = pipeline->IsCompute();
     if (!pipeline->IsCompute() && !BbToggle::Disabled(BbToggle::SceneMipBias) &&

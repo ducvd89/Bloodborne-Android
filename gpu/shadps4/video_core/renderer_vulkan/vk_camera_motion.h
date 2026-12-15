@@ -51,6 +51,14 @@ public:
     [[nodiscard]] bool Ready() const noexcept {
         return current.valid && previous.valid && depth_id;
     }
+    /// This frame's camera jumped from the last one (a cut in a cutscene): the upscaler resets its
+    /// history (FSR guides, "Camera jump cuts"). Known after RecordMotion.
+    /// BB_CAMERA_CUT=<distance>,<degrees> sets the jump (2 view units, 45 degrees in one frame);
+    /// BB_CAMERA_CUT=0 turns it off. Upstream 0.8, from CharlExMachina/pera-bloodborne b5d7ae51
+    /// by Carlos Eduardo Perez Villanueva.
+    [[nodiscard]] bool CameraCut() const noexcept {
+        return cut;
+    }
     [[nodiscard]] VideoCore::ImageId Depth() const noexcept {
         return depth_id;
     }
@@ -128,6 +136,7 @@ private:
     Camera pass_camera;
     bool pass_has_camera = false;
     bool committed = false;
+    bool cut = false; ///< CameraCut
     u32 frame_gbuffer_passes = 0;
     std::array<std::array<float, 3>, 4> pass_positions{};
     void CommitFrameCamera();
