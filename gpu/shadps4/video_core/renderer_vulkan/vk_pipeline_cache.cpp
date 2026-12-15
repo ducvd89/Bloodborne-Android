@@ -40,6 +40,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_gpl_precompile.h"
 #include "bbport_display.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
@@ -873,6 +874,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     if (gpl->Enabled()) {
         std::printf("GPU: pipeline libraries on (BB_GPL): new pipelines link from parts of earlier ones\n");
     }
+    gpl_precompile = std::make_unique<GplPrecompile>(GplPrecompileConfig::FromEnv());
+    if (gpl_precompile->Config().enabled && !gpl->Enabled()) {
+        std::printf("GPU: shader precompilation (BB_SHADER_PRECOMPILE) off: it needs pipeline "
+                    "libraries (BB_GPL=1 on a driver that has them)\n");
+        gpl_precompile = std::make_unique<GplPrecompile>(GplPrecompileConfig{});
+    }
 
     // bbport: the driver's pipeline cache is made first, with what the last session saved, so the
     // preloads below (WarmUp) and every later compile find the driver's work in it. Upstream made
@@ -904,6 +911,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 PipelineCache::~PipelineCache() {
     // bbport: the compilers stop first (each finishes the pipeline it is on); then what was made
     // since the last save is saved (the saver handles a waiting request before it stops).
+    if (gpl_precompile) {
+        gpl_precompile->Stop(); // its next job is not queued again
+    }
     compiler.reset();
     if (driver_cache_saver &&
         (save_scheduled || compiled_since_save.load(std::memory_order_relaxed) > 0)) {
@@ -1273,6 +1283,14 @@ void PipelineCache::AddWarmJob(GraphicsPipeline::SerializationSupport&& sdata) {
         pending_graphics.contains(sel.graphics_key)) {
         return; // the same pipeline twice in the store
     }
+    // bbport BB_SHADER_PRECOMPILE=1: its libraries too (vk_gpl_precompile.h), from the store's state.
+    if (gpl_precompile->Collecting() && gpl->Enabled() &&
+        GraphicsPipeline::GplEligible(instance, sel.graphics_key, sel.infos)) {
+        gpl_precompile->Add(std::hash<GraphicsPipelineKey>{}(sel.graphics_key),
+                            [build = SelectionBuild(true, GplMode::Libraries), sd = sdata]() mutable {
+                                build(sd);
+                            });
+    }
     auto job = std::make_shared<PendingPipeline>();
     job->preloaded = true;
     job->sdata = std::move(sdata);
@@ -1300,6 +1318,7 @@ void PipelineCache::AddWarmJob(GraphicsPipeline::SerializationSupport&& sdata) {
 }
 
 void PipelineCache::DiscardPreloaded() {
+    gpl_precompile->Clear();
     warm_jobs.clear();
     pending_graphics.clear(); // only preloads exist while warming up
 }
@@ -1377,7 +1396,39 @@ bool PipelineCache::StartWarmJobs() {
                 previous_recent.empty() ? " (no recent list yet: all of them)" : "", later.size());
     std::fflush(stdout);
     warm_jobs.clear();
+    StartGplPrecompile();
     return true;
+}
+
+void PipelineCache::StartGplPrecompile() {
+    // bbport BB_SHADER_PRECOMPILE=1 (vk_gpl_precompile.h): after the warm-up, so the pipelines the
+    // game draws first are whole before any library is built.
+    if (!gpl_precompile->Collecting() || !gpl->Enabled()) {
+        return;
+    }
+    if (gpl_precompile->Plan(previous_recent) == 0) {
+        std::printf("GPU: shader precompilation (BB_SHADER_PRECOMPILE): no stored pipeline can be "
+                    "made of libraries\n");
+        std::fflush(stdout);
+        gpl_precompile->Clear();
+        return;
+    }
+    GplPrecompile::Hooks hooks{};
+    hooks.library_count = [this] { return gpl->Count(); };
+    hooks.valid = [this, generation = gpl->Generation()] {
+        return gpl->Enabled() && gpl->Generation() == generation;
+    };
+    if (gpl_precompile->Config().sync) {
+        // Before the game starts; on Turnip still one compile at a time (CompileGuard).
+        BbFpEnv::HostFpEnv fp_env;
+        gpl_precompile->RunSync(serialize_compiles ? 1u : WarmupThreads(instance), std::move(hooks));
+        return;
+    }
+    // One pipeline per background job: never ahead of a compile a draw waits for.
+    hooks.submit = [compiler = &Compiler()](std::function<void()> job) {
+        compiler->Submit(std::move(job), true);
+    };
+    gpl_precompile->StartAsync(std::move(hooks));
 }
 
 PipelineCache::SelectionBuildFn PipelineCache::SelectionBuild(bool preloading, GplMode mode) {
@@ -2084,6 +2135,9 @@ std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule mo
                                                              std::span<const u32> spv_code) {
     std::optional<vk::ShaderModule> new_module{};
     if (gpl) {
+        if (gpl_precompile) {
+            gpl_precompile->Stop(); // its builds hold module handles
+        }
         gpl->Clear(); // libraries are keyed by module handle (vk_gpl.h)
         optimizing.clear(); // linked pipelines then stay as they are
     }
