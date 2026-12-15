@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
+#include <cstdlib>
 #include <boost/container/small_vector.hpp>
 #include "bbport_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -906,6 +908,7 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
     };
     if (src_access & WRITE_MASK) {
         insert(Access::Write);
+        unknown_write = true; // AccessGuestBuffer knows better for its bindings
     }
     if (src_access & READ_MASK) {
         insert(Access::Read);
@@ -913,6 +916,40 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
 
     memory_barrier.srcStageMask |= src_stage;
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
+}
+
+void Runtime::AccessGuestBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
+                                vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                                VAddr guest) {
+    const bool unknown = unknown_write;
+    AccessBuffer(handle, offset, size, src_stage, src_access);
+    if (!(src_access & vk::AccessFlagBits2::eShaderWrite) || size == 0 ||
+        guest_writes.size() >= MaxGuestWrites) {
+        return; // a read, or a write left as one of unknown address
+    }
+    unknown_write = unknown;
+    guest_writes.emplace_back(guest, guest + size - 1);
+}
+
+bool Runtime::PagedReadNeedsBarrier(VAddr address, u64 size) const {
+    static const bool precise = [] {
+        const char* env = std::getenv("BB_PAGED_READ_RANGES");
+        const bool on = !(env && env[0] == '0');
+        if (!on) {
+            std::printf("GPU: paged reads wait for a barrier every time (BB_PAGED_READ_RANGES=0)\n");
+        }
+        return on;
+    }();
+    if (!precise || global_write || unknown_write || size == 0) {
+        return true;
+    }
+    const VAddr last = address + size - 1;
+    for (const auto& [first_written, last_written] : guest_writes) {
+        if (first_written <= last && address <= last_written) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void Runtime::AccessGlobal(vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access) {
@@ -959,6 +996,8 @@ void Runtime::FlushBarriers() {
     image_barriers.clear();
     barrier_tracker.Clear();
     global_write = false;
+    unknown_write = false;
+    guest_writes.clear();
     ++access_epoch;
 }
 

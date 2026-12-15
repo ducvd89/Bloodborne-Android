@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <utility>
+#include <vector>
+
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/vk_barrier_tracker.h"
@@ -105,6 +108,18 @@ public:
     /// game's memory). A write there makes every later access wait for a barrier.
     void AccessGlobal(vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access);
 
+    /// bbport: AccessBuffer for a binding of the game's memory at `guest`: its write is also
+    /// known by the game's address (PagedReadNeedsBarrier).
+    void AccessGuestBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
+                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                           VAddr guest);
+    /// bbport BB_LAYER_MEMORY (upstream 0.8, from bine): whether a paged binding reading the
+    /// game's memory in [address, address + size) must wait for a barrier: after a write through
+    /// the page table, a write of unknown address (copies, uploads, bindings of no guest
+    /// address), or a binding's write over that range since the last barrier.
+    /// BB_PAGED_READ_RANGES=0: always, as before.
+    bool PagedReadNeedsBarrier(VAddr address, u64 size) const;
+
     void FlushBarriers();
 
     /// bbport: runs before this thread changes image state (layouts, pending image
@@ -130,6 +145,12 @@ private:
     VideoCore::Image::Barriers image_barriers;
     vk::MemoryBarrier2 memory_barrier{};
     bool global_write = false; ///< bbport: AccessGlobal wrote since the last FlushBarriers
+    /// bbport: a buffer write since the last FlushBarriers not known by the game's address.
+    bool unknown_write = false;
+    /// bbport: binding writes since the last FlushBarriers by the game's address [first, last]
+    /// (a few per draw; past MaxGuestWrites they count as unknown).
+    static constexpr size_t MaxGuestWrites = 64;
+    std::vector<std::pair<VAddr, VAddr>> guest_writes;
     // bbport: ranges inserted into barrier_tracker since its last Clear(); re-inserting a
     // contained range is a no-op, and draws re-bind the same ranges constantly.
     struct AccessMemo {

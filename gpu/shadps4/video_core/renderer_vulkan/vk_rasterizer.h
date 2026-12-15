@@ -490,6 +490,7 @@ private:
         u64 offset;
         u32 size;
         bool is_written;
+        VAddr guest = 0; ///< bbport: the game's address it binds (0: unknown)
     };
     boost::container::static_vector<BoundBuffer, Shader::NUM_BUFFERS> bound_buffers;
     /// bbport: buffer ranges the draw being recorded reads or writes besides bound_buffers (vertex

@@ -2973,7 +2973,7 @@ void Rasterizer::ResetBindings(bool is_compute) {
     }
     // bbport: what this draw read and wrote, for the copies hoisted in front of its pass.
     if (scheduler.HoistWindowOpen()) {
-        for (const auto [buffer, offset, size, is_written] : bound_buffers) {
+        for (const auto [buffer, offset, size, is_written, guest] : bound_buffers) {
             if (buffer) {
                 scheduler.NoteDrawBuffer(buffer, offset, size, is_written);
             } else {
@@ -2989,7 +2989,7 @@ void Rasterizer::ResetBindings(bool is_compute) {
     }
     hoist_notes.clear();
     draw_global_access = false;
-    for (const auto [buffer, offset, size, is_written] : bound_buffers) {
+    for (const auto [buffer, offset, size, is_written, guest] : bound_buffers) {
         const auto dst_stage = is_compute ? vk::PipelineStageFlagBits2::eComputeShader
                                           : vk::PipelineStageFlagBits2::eAllGraphics;
         const auto write_flag =
@@ -2997,6 +2997,13 @@ void Rasterizer::ResetBindings(bool is_compute) {
         if (!buffer) {
             // bbport BB_LAYER_MEMORY: a paged binding (any buffer of the game's memory).
             runtime.AccessGlobal(dst_stage, vk::AccessFlagBits2::eShaderRead | write_flag);
+            continue;
+        }
+        if (guest != 0) {
+            // Known by the game's address too: a paged read elsewhere needs no barrier for it
+            // (Runtime::PagedReadNeedsBarrier).
+            runtime.AccessGuestBuffer(buffer, offset, size, dst_stage,
+                                      vk::AccessFlagBits2::eShaderRead | write_flag, guest);
             continue;
         }
         runtime.AccessBuffer(buffer, offset, size, dst_stage,
@@ -3429,7 +3436,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         vsharp.base_address,
                         memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()));
                 }
-                needs_barrier = true;
+                // bbport (upstream 0.7 + 0.8, from bine): a paged read waits for a barrier only
+                // after a write that may be over its range (a page-table write, a write of
+                // unknown address, a binding's write there); a paged write always does.
+                // BB_PAGED_READ_RANGES=0 or experiment bit 64: always, as before.
+                needs_barrier |= desc.is_written ||
+                                 runtime.PagedReadNeedsBarrier(vsharp.base_address,
+                                                               vsharp.GetSize()) ||
+                                 BbToggle::Experiment(64);
             } else {
                 const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
                 if (size != vsharp.GetSize()) {
@@ -3464,12 +3478,35 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 buffer_infos.emplace_back(
                     buffer->Handle(), offset_aligned,
                     std::min<u64>(size + adjust, buffer->SizeBytes() - offset_aligned));
-                bound_buffers.emplace_back(buffer, offset, size, desc.is_written);
+                bound_buffers.emplace_back(buffer, offset, size, desc.is_written,
+                                           vsharp.base_address);
                 if (desc.is_written) {
                     // Raw storage-buffer writes can also make an aliased cached image stale.
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                 }
-                needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+                const bool wait = runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+                // BB_BARRIER_WHY=<shader hash> (diagnostics, upstream 0.8): the bindings that make
+                // that shader's draws wait, the first 40.
+                static const u64 barrier_why = [] {
+                    const char* env = std::getenv("BB_BARRIER_WHY");
+                    return env ? std::strtoull(env, nullptr, 16) : 0ull;
+                }();
+                if (barrier_why && stage.pgm_hash == barrier_why && wait && !needs_barrier) {
+                    static u32 told = 0;
+                    if (told++ < 40) {
+                        std::printf("Barrier why %016llx: binding %u %#llx+%llu %s: after a %s "
+                                    "(buffer %p+%llu)\n",
+                                    (unsigned long long)stage.pgm_hash, binding.buffer,
+                                    (unsigned long long)vsharp.base_address,
+                                    (unsigned long long)size,
+                                    desc.is_written ? "written" : "read",
+                                    runtime.IsBufferAccessed(buffer, offset, size, false)
+                                        ? "write"
+                                        : "read",
+                                    (const void*)buffer, (unsigned long long)offset);
+                    }
+                }
+                needs_barrier |= wait;
             }
         }
 
