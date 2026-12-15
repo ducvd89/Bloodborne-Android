@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 
 #include <tsl/robin_set.h>
 #include <unistd.h>
@@ -494,10 +495,53 @@ DriverCacheHeader HeaderFor(const Instance& instance, std::span<const u8> data) 
 
 bool DriverCacheEnabled() {
     static const bool enabled = [] {
-        const char* env = std::getenv("BB_DRIVER_PIPELINE_CACHE");
-        return !(env && env[0] == '0');
+        // BB_DRIVER_PCACHE=0 is upstream's name for the same switch.
+        for (const char* name : {"BB_DRIVER_PIPELINE_CACHE", "BB_DRIVER_PCACHE"}) {
+            if (const char* env = std::getenv(name); env && env[0] == '0') {
+                return false;
+            }
+        }
+        return true;
     }();
     return enabled;
+}
+
+/// bbport (upstream 0.8, from bine): BB_DRIVER_PIPELINE_CACHE_MAX_MB (512; 0 = no limit) bounds
+/// the driver's data loaded and saved: a runaway file is not read into memory at every start.
+u64 DriverCacheMaxBytes() {
+    static const u64 max_bytes = [] {
+        long long mb = 512;
+        const char* env = std::getenv("BB_DRIVER_PIPELINE_CACHE_MAX_MB");
+        if (!env) {
+            env = std::getenv("BB_DRIVER_PCACHE_MAX_MB");
+        }
+        if (env && *env) {
+            char* end = nullptr;
+            const long long parsed = std::strtoll(env, &end, 10);
+            if (end != env && *end == '\0' && parsed >= 0 && parsed <= (1ll << 20)) {
+                mb = parsed;
+            }
+        }
+        return mb == 0 ? u64{0} : u64(mb) << 20;
+    }();
+    return max_bytes;
+}
+
+/// Whether vkGetPipelineCacheData's bytes begin with this device's Vulkan pipeline cache header
+/// (VkPipelineCacheHeaderVersionOne: size, version, vendor, device, UUID). Upstream 0.8 checks the
+/// snapshot before writing it: a torn or foreign one is not saved.
+bool DriverDataMatches(const Instance& instance, std::span<const u8> data) {
+    constexpr size_t HeaderSize = 16 + VK_UUID_SIZE;
+    if (data.size() < HeaderSize) {
+        return false;
+    }
+    u32 fields[4];
+    std::memcpy(fields, data.data(), sizeof(fields));
+    const auto& props = instance.GetPhysicalDevice().getProperties();
+    return fields[0] >= HeaderSize && fields[0] <= data.size() &&
+           fields[1] == u32(VK_PIPELINE_CACHE_HEADER_VERSION_ONE) && fields[2] == props.vendorID &&
+           fields[3] == props.deviceID &&
+           std::memcmp(data.data() + 16, props.pipelineCacheUUID.data(), VK_UUID_SIZE) == 0;
 }
 
 /// The data of the driver's pipeline cache file when it fits this driver, else nothing.
@@ -528,6 +572,8 @@ std::vector<u8> LoadDriverCache(const Instance& instance) {
             refused = "another GPU or driver";
         } else if (header.size != data.size() || header.hash != expected.hash) {
             refused = "damaged";
+        } else if (DriverCacheMaxBytes() != 0 && data.size() > DriverCacheMaxBytes()) {
+            refused = "over BB_DRIVER_PIPELINE_CACHE_MAX_MB";
         }
     }
     if (refused) {
@@ -602,12 +648,28 @@ private:
         if (DriverCacheEnabled()) {
             BbFpEnv::HostFpEnv fp_env;
             auto [result, data] = instance.GetDevice().getPipelineCacheData(cache);
-            if (result == vk::Result::eSuccess && !data.empty()) {
+            // bbport (upstream 0.8): not a torn or foreign snapshot, not over the limit, and not
+            // the same bytes again (a session whose compiles all hit the cache adds nothing).
+            const u64 max_bytes = DriverCacheMaxBytes();
+            if (result != vk::Result::eSuccess || data.empty()) {
+                // nothing to save
+            } else if (!DriverDataMatches(instance, data)) {
+                std::printf("GPU: the driver's pipeline cache data has no usable header; not "
+                            "saved\n");
+            } else if (max_bytes != 0 && data.size() > max_bytes) {
+                if (!std::exchange(oversize_reported, true)) {
+                    std::printf("GPU: driver pipeline cache %zu MiB is over "
+                                "BB_DRIVER_PIPELINE_CACHE_MAX_MB; not saved\n",
+                                data.size() >> 20);
+                }
+            } else if (const u64 hash = XXH3_64bits(data.data(), data.size());
+                       hash != last_driver_hash) {
                 const auto header = HeaderFor(instance, data);
                 if (WriteFileAtomically(CacheFile("-driver.vkpc"),
                                         {reinterpret_cast<const u8*>(&header), sizeof(header)},
                                         data)) {
                     driver_bytes = data.size();
+                    last_driver_hash = hash;
                 }
             }
         }
@@ -634,6 +696,8 @@ private:
     std::vector<u64> pending_recent;
     bool requested = false;
     bool stop = false;
+    u64 last_driver_hash = 0;       ///< of the data last written (saver thread)
+    bool oversize_reported = false; ///< saver thread
     std::thread thread; ///< last: started once the rest is set up
 };
 
