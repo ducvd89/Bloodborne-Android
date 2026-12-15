@@ -124,6 +124,7 @@ struct PreparedDraw;
 
 class PipelineCompiler;
 class DriverCacheSaver;
+class GplPrecompile;
 
 class PipelineCache {
 public:
@@ -287,6 +288,9 @@ private:
     void ResolveLinked(const GraphicsPipelineKey& key, std::unique_ptr<GraphicsPipeline>& slot);
     void QueueLibraries();
     std::unique_ptr<GplLibraries> gpl; ///< before the compiler: its jobs use it
+    /// bbport BB_SHADER_PRECOMPILE=1 (vk_gpl_precompile.h): the libraries of stored pipelines.
+    std::unique_ptr<GplPrecompile> gpl_precompile; ///< before the compiler: its jobs use it
+    void StartGplPrecompile();
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<PendingPipeline>> optimizing;
     /// Replaced fast-linked pipelines, kept until no recorded draw can still use them.
     std::deque<std::pair<u32, std::unique_ptr<GraphicsPipeline>>> retired;
