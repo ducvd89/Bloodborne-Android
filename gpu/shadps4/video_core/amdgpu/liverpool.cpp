@@ -2378,6 +2378,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             } else {
                 std::memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
                             header + 2, set_size);
+                // bbport: marked like the graphics stream's writes, so the recording thread's
+                // copy and the remembered pipeline selection (BB_PIPELINE_MEMO) see them.
+                pipe_dirty.Mark(Regs::ShRegWordOffset + set_data->reg_offset,
+                                u32(set_size / sizeof(u32)));
                 // bbport: interleaves with the graphics stream at an unpredictable point, so
                 // draw-preparation workers cannot reproduce it: make their checksums differ.
                 gfx_reg_checksum = HashRegisterPacket(gfx_reg_checksum ^ 0xA5C0A5C0A5C0ull,

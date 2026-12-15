@@ -1077,6 +1077,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         pipe_regs = liverpool->regs;
         dirty.Clear();
         pipe_synced = true;
+        pipeline_cache.ForgetSelection(); // BB_PIPELINE_MEMO: blocks dropped unseen
     }
     std::array<u16, AmdGpu::RegDirty::NumBlocks> blocks;
     u32 num_blocks = 0;
@@ -1332,6 +1333,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         std::memcpy(out, &liverpool->regs, sizeof(AmdGpu::Regs));
         out += sizeof(AmdGpu::Regs);
     }
+    pipeline_cache.NoteRegsSent(dirty); // BB_PIPELINE_MEMO
     dirty.Clear();
     draw_pipe->Commit(static_cast<u32>(out - start));
     PrintPipeStats();
@@ -1663,6 +1665,14 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
         }
     }
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+    if (!pipelined) {
+        // BB_PIPELINE_MEMO: no recording thread, so no PostDraw takes the blocks; the remembered
+        // selection does. If the draw pipe is turned on later, its first PostDraw starts from a
+        // full register copy.
+        pipeline_cache.NoteRegsSent(liverpool->pipe_dirty);
+        liverpool->pipe_dirty.Clear();
+        pipe_synced = false;
+    }
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
         draw_prep->Count(pipeline != nullptr &&
@@ -1950,7 +1960,8 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     RENDERER_TRACE;
     // bbport: like direct draws, handed to the recording thread after the pipeline selection
     // (else the GPU thread waited here for a whole frame of queued draws).
-    const bool pipelined = UseDrawPipe() && FilterDrawPasses() &&
+    const bool draw_pipe_used = UseDrawPipe();
+    const bool pipelined = draw_pipe_used && FilterDrawPasses() &&
                            !BbToggle::Disabled(BbToggle::PipelinedIndirectDraws);
     if (!pipelined) {
         DrainDrawPipe();
@@ -1965,6 +1976,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         .instance_sgpr_offset = instance_sgpr_offset,
     };
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params, nullptr, true);
+    if (!draw_pipe_used) {
+        // As in Draw (BB_PIPELINE_MEMO): no PostDraw on this path.
+        pipeline_cache.NoteRegsSent(liverpool->pipe_dirty);
+        liverpool->pipe_dirty.Clear();
+        pipe_synced = false;
+    }
     if (!pipeline) {
         return;
     }
