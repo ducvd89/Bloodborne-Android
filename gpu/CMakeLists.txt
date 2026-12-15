@@ -249,6 +249,12 @@ add_executable(gpl-precompile-test EXCLUDE_FROM_ALL ../tests/test_gpl_precompile
                shadps4/video_core/renderer_vulkan/vk_gpl_precompile.cpp)
 target_compile_options(gpl-precompile-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(gpl-precompile-test PRIVATE shadps4)
+# BB_CP_FASTPATH: the batched register walk against the regular one (tests/test_cp_fastpath.cpp).
+add_executable(cp-fastpath-test EXCLUDE_FROM_ALL ../tests/test_cp_fastpath.cpp
+    shadps4/video_core/amdgpu/cp_fastpath.cpp shadps4/video_core/amdgpu/regs.cpp)
+target_compile_options(cp-fastpath-test PRIVATE -UNDEBUG)
+target_include_directories(cp-fastpath-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(cp-fastpath-test PRIVATE fmt::fmt Boost::headers)
 add_executable(settings-test EXCLUDE_FROM_ALL ../tests/test_settings.cpp shim/bbport_settings.cpp)
 target_compile_options(settings-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(settings-test PRIVATE .. shim)

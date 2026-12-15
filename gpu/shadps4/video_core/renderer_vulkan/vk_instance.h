@@ -4,6 +4,7 @@
 #pragma once
 
 #include <span>
+#include <mutex>
 #include <unordered_map>
 
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -565,6 +566,44 @@ public:
 
     /// Determines if a format is supported for a set of feature flags.
     [[nodiscard]] bool IsFormatSupported(vk::Format format, vk::FormatFeatureFlags2 flags) const;
+
+    /// bbport (upstream 0.8, from bine): vkGetPhysicalDeviceImageFormatProperties2 by its
+    /// arguments, remembered: the driver call is slow and a format's answer does not change,
+    /// while an image is made for every guest surface (texture_cache/image.cpp).
+    [[nodiscard]] vk::ResultValue<vk::ImageFormatProperties2> GetImageFormatProperties(
+        vk::Format format, vk::ImageType type, vk::ImageTiling tiling, vk::ImageUsageFlags usage,
+        vk::ImageCreateFlags flags) const;
+
+private:
+    struct ImageFormatKey {
+        vk::Format format;
+        vk::ImageType type;
+        vk::ImageTiling tiling;
+        vk::ImageUsageFlags usage;
+        vk::ImageCreateFlags flags;
+        bool operator==(const ImageFormatKey&) const = default;
+    };
+    struct ImageFormatKeyHash {
+        std::size_t operator()(const ImageFormatKey& key) const noexcept {
+            const auto mix = [](std::size_t hash, u32 value) {
+                return hash ^ (std::size_t(value) + 0x9e3779b9u + (hash << 6) + (hash >> 2));
+            };
+            std::size_t hash = 0;
+            hash = mix(hash, u32(key.format));
+            hash = mix(hash, u32(key.type));
+            hash = mix(hash, u32(key.tiling));
+            hash = mix(hash, u32(static_cast<VkImageUsageFlags>(key.usage)));
+            hash = mix(hash, u32(static_cast<VkImageCreateFlags>(key.flags)));
+            return hash;
+        }
+    };
+    struct ImageFormatValue {
+        vk::Result result;
+        vk::ImageFormatProperties properties;
+    };
+    mutable std::mutex image_format_mutex;
+    mutable std::unordered_map<ImageFormatKey, ImageFormatValue, ImageFormatKeyHash>
+        image_format_cache;
 
 private:
     Instance(const Frontend::WindowSystemInfo&, s32, bool, bool);

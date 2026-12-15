@@ -180,8 +180,10 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         .usage = usage_flags,
         .flags = flags,
     };
-    const auto image_format_properties =
-        instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
+    // bbport: remembered per arguments (upstream 0.8, from bine; Instance::GetImageFormatProperties).
+    const auto image_format_properties = instance.GetImageFormatProperties(
+        format_info.format, format_info.type, format_info.tiling, format_info.usage,
+        format_info.flags);
     if (image_format_properties.result == vk::Result::eErrorFormatNotSupported) {
         LOG_ERROR(Render_Vulkan, "image format {} type {} is not supported (flags {}, usage {})",
                   vk::to_string(supported_format), vk::to_string(format_info.type),

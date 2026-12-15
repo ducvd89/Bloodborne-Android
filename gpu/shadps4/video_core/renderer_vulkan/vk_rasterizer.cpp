@@ -1079,6 +1079,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         pipe_regs = liverpool->regs;
         dirty.Clear();
         pipe_synced = true;
+        pipeline_cache.ForgetSelection(); // BB_PIPELINE_MEMO: blocks dropped unseen
     }
     std::array<u16, AmdGpu::RegDirty::NumBlocks> blocks;
     u32 num_blocks = 0;
@@ -1334,6 +1335,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         std::memcpy(out, &liverpool->regs, sizeof(AmdGpu::Regs));
         out += sizeof(AmdGpu::Regs);
     }
+    pipeline_cache.NoteRegsSent(dirty); // BB_PIPELINE_MEMO
     dirty.Clear();
     draw_pipe->Commit(static_cast<u32>(out - start));
     PrintPipeStats();
@@ -1665,6 +1667,14 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
         }
     }
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+    if (!pipelined) {
+        // BB_PIPELINE_MEMO: no recording thread, so no PostDraw takes the blocks; the remembered
+        // selection does. If the draw pipe is turned on later, its first PostDraw starts from a
+        // full register copy.
+        pipeline_cache.NoteRegsSent(liverpool->pipe_dirty);
+        liverpool->pipe_dirty.Clear();
+        pipe_synced = false;
+    }
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
         draw_prep->Count(pipeline != nullptr &&
@@ -1952,7 +1962,8 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     RENDERER_TRACE;
     // bbport: like direct draws, handed to the recording thread after the pipeline selection
     // (else the GPU thread waited here for a whole frame of queued draws).
-    const bool pipelined = UseDrawPipe() && FilterDrawPasses() &&
+    const bool draw_pipe_used = UseDrawPipe();
+    const bool pipelined = draw_pipe_used && FilterDrawPasses() &&
                            !BbToggle::Disabled(BbToggle::PipelinedIndirectDraws);
     if (!pipelined) {
         DrainDrawPipe();
@@ -1967,6 +1978,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         .instance_sgpr_offset = instance_sgpr_offset,
     };
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params, nullptr, true);
+    if (!draw_pipe_used) {
+        // As in Draw (BB_PIPELINE_MEMO): no PostDraw on this path.
+        pipeline_cache.NoteRegsSent(liverpool->pipe_dirty);
+        liverpool->pipe_dirty.Clear();
+        pipe_synced = false;
+    }
     if (!pipeline) {
         return;
     }
@@ -2959,7 +2976,7 @@ void Rasterizer::ResetBindings(bool is_compute) {
     }
     // bbport: what this draw read and wrote, for the copies hoisted in front of its pass.
     if (scheduler.HoistWindowOpen()) {
-        for (const auto [buffer, offset, size, is_written] : bound_buffers) {
+        for (const auto [buffer, offset, size, is_written, guest] : bound_buffers) {
             if (buffer) {
                 scheduler.NoteDrawBuffer(buffer, offset, size, is_written);
             } else {
@@ -2975,7 +2992,7 @@ void Rasterizer::ResetBindings(bool is_compute) {
     }
     hoist_notes.clear();
     draw_global_access = false;
-    for (const auto [buffer, offset, size, is_written] : bound_buffers) {
+    for (const auto [buffer, offset, size, is_written, guest] : bound_buffers) {
         const auto dst_stage = is_compute ? vk::PipelineStageFlagBits2::eComputeShader
                                           : vk::PipelineStageFlagBits2::eAllGraphics;
         const auto write_flag =
@@ -2983,6 +3000,13 @@ void Rasterizer::ResetBindings(bool is_compute) {
         if (!buffer) {
             // bbport BB_LAYER_MEMORY: a paged binding (any buffer of the game's memory).
             runtime.AccessGlobal(dst_stage, vk::AccessFlagBits2::eShaderRead | write_flag);
+            continue;
+        }
+        if (guest != 0) {
+            // Known by the game's address too: a paged read elsewhere needs no barrier for it
+            // (Runtime::PagedReadNeedsBarrier).
+            runtime.AccessGuestBuffer(buffer, offset, size, dst_stage,
+                                      vk::AccessFlagBits2::eShaderRead | write_flag, guest);
             continue;
         }
         runtime.AccessBuffer(buffer, offset, size, dst_stage,
@@ -3474,7 +3498,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         vsharp.base_address,
                         memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()));
                 }
-                needs_barrier = true;
+                // bbport (upstream 0.7 + 0.8, from bine): a paged read waits for a barrier only
+                // after a write that may be over its range (a page-table write, a write of
+                // unknown address, a binding's write there); a paged write always does.
+                // BB_PAGED_READ_RANGES=0 or experiment bit 64: always, as before.
+                needs_barrier |= desc.is_written ||
+                                 runtime.PagedReadNeedsBarrier(vsharp.base_address,
+                                                               vsharp.GetSize()) ||
+                                 BbToggle::Experiment(64);
             } else {
                 const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
                 if (size != vsharp.GetSize()) {
@@ -3509,12 +3540,35 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 buffer_infos.emplace_back(
                     buffer->Handle(), offset_aligned,
                     std::min<u64>(size + adjust, buffer->SizeBytes() - offset_aligned));
-                bound_buffers.emplace_back(buffer, offset, size, desc.is_written);
+                bound_buffers.emplace_back(buffer, offset, size, desc.is_written,
+                                           vsharp.base_address);
                 if (desc.is_written) {
                     // Raw storage-buffer writes can also make an aliased cached image stale.
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                 }
-                needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+                const bool wait = runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+                // BB_BARRIER_WHY=<shader hash> (diagnostics, upstream 0.8): the bindings that make
+                // that shader's draws wait, the first 40.
+                static const u64 barrier_why = [] {
+                    const char* env = std::getenv("BB_BARRIER_WHY");
+                    return env ? std::strtoull(env, nullptr, 16) : 0ull;
+                }();
+                if (barrier_why && stage.pgm_hash == barrier_why && wait && !needs_barrier) {
+                    static u32 told = 0;
+                    if (told++ < 40) {
+                        std::printf("Barrier why %016llx: binding %u %#llx+%llu %s: after a %s "
+                                    "(buffer %p+%llu)\n",
+                                    (unsigned long long)stage.pgm_hash, binding.buffer,
+                                    (unsigned long long)vsharp.base_address,
+                                    (unsigned long long)size,
+                                    desc.is_written ? "written" : "read",
+                                    runtime.IsBufferAccessed(buffer, offset, size, false)
+                                        ? "write"
+                                        : "read",
+                                    (const void*)buffer, (unsigned long long)offset);
+                    }
+                }
+                needs_barrier |= wait;
             }
         }
 

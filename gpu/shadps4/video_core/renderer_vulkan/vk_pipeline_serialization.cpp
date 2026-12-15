@@ -440,6 +440,7 @@ void PipelineCache::WarmUp() {
         LOG_WARNING(Render, "Pipeline cache: {} damaged entries, rebuilding it", num_damaged);
         DiscardPreloaded();
         graphics_pipelines.clear();
+        ForgetRemembered();
         ResetDriverCache();
         compute_pipelines.clear();
         std::unordered_set<VkShaderModule> modules;
