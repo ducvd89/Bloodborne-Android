@@ -35,6 +35,8 @@ enum Id : std::uint32_t {
     ObtainStream,  ///< ObtainBuffer's copy of a small read-only buffer into the stream buffer
     ObtainVram,    ///< ObtainBuffer's VRAM path (SynchronizeMemory)
     LayerBind,     ///< BB_LAYER_MEMORY: BufferCache::LayerBind
+    // Stage A (the GPU command thread), counted there only (command_thread).
+    ARegisters,    ///< register packets: BB_CP_FASTPATH runs and the regular walk's (upstream 0.8)
     Count,
 };
 inline constexpr const char* Names[Count] = {
@@ -43,6 +45,7 @@ inline constexpr const char* Names[Count] = {
     "emit vertex",  "dynamic",     "dispatch",      "HLE shader",   "ObtainBuffer",
     "flush",        "motion",      "descriptors",   "kick",         "preupload",
     "EnsureResident", "stream copy", "VRAM path", "layer bind",
+    "A: registers",
 };
 inline std::array<std::atomic<std::uint64_t>, Count> cycles{};
 
@@ -55,9 +58,14 @@ inline bool Enabled() {
 }
 /// Set on the draw recording thread (DrawPipe::Run): only its time is counted.
 inline thread_local bool recording_thread = false;
+/// Set on the GPU command thread (Liverpool::Process): the stage A sections count there.
+inline thread_local bool command_thread = false;
 
 struct Scope {
-    explicit Scope(Id id_) : id{id_}, start{Enabled() && recording_thread ? BbCpu::Cycles() : 0} {}
+    explicit Scope(Id id_)
+        : id{id_}, start{Enabled() && (id_ >= ARegisters ? command_thread : recording_thread)
+                             ? BbCpu::Cycles()
+                             : 0} {}
     ~Scope() {
         if (start) {
             cycles[id].fetch_add(BbCpu::Cycles() - start, std::memory_order_relaxed);

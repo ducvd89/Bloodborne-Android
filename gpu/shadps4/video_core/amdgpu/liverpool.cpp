@@ -18,6 +18,7 @@
 #include "bbport_timeline.h"
 #include "bbport_copy.h"
 #include "bbport_toggles.h"
+#include "bbport_sections.h"
 #include <cstdio>
 #include <boost/preprocessor/stringize.hpp>
 
@@ -33,6 +34,7 @@
 #include "core/libraries/gnmdriver/gnmdriver.h"
 #include "core/platform.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/amdgpu/cp_fastpath.h"
 #include "bbport_write_log.h"
 #include "bbport_free_check.h"
 #include "bbport_gnm_hooks.h"
@@ -136,6 +138,7 @@ void Liverpool::Process(std::stop_token stoken) {
 #ifdef __linux__
     gpu_tid = gettid();
 #endif
+    BbSections::command_thread = true; // BB_SECTIONS: stage A's sections
 
     while (!stoken.stop_requested()) {
         BbThreads::KeepPinned(); // BB_GPUCOMM_CPUS after Android moved the app between cpusets
@@ -858,15 +861,10 @@ Liverpool::Task Liverpool::ProcessCeUpdate(std::span<const u32> ccb) {
     FIBER_EXIT;
 }
 
-// bbport: graphics-register effects of a type-3 packet. The GPU thread and the draw-preparation
-// workers both go through this function, and both fold every register-writing packet into a
-// running checksum: equal checksums at a draw mean equal register files.
+// bbport: graphics-register effects of a type-3 packet (Pm4Regs, cp_fastpath.cpp): the GPU thread
+// and the draw-preparation workers both go through it.
 u64 Liverpool::HashRegisterPacket(u64 checksum, const u32* words, u32 count) {
-    for (u32 i = 0; i < count; ++i) {
-        checksum = (checksum ^ words[i]) * 0x9E3779B97F4A7C15ull;
-        checksum ^= checksum >> 29;
-    }
-    return checksum;
+    return Pm4Regs::HashPacket(checksum, words, count);
 }
 
 bool Liverpool::CpDecoderEnabled() {
@@ -919,123 +917,7 @@ BbCp::Decoder& Liverpool::CpDecoder() {
 
 void Liverpool::ApplyGraphicsRegisterPacket(Regs& regs, const PM4Header* header, u64& checksum,
                                              RegDirty* dirty) {
-    const u32 count = header->type3.NumWords();
-    const auto* payload = reinterpret_cast<const u32*>(header + 2);
-    const auto mark = [&](u32 word, u32 words) {
-        if (dirty) {
-            dirty->Mark(word, words);
-        }
-    };
-    const auto mark_field = [&](const auto& field) {
-        if (dirty) {
-            dirty->MarkField(regs, field);
-        }
-    };
-    switch (header->type3.opcode) {
-    case PM4ItOpcode::ClearState:
-        regs.SetDefaults();
-        if (dirty) {
-            dirty->Clear();
-            dirty->reset = true;
-        }
-        break;
-    case PM4ItOpcode::SetConfigReg: {
-        const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-        std::memcpy(&regs.reg_array[Regs::ConfigRegWordOffset + set_data->reg_offset], payload,
-                    (count - 1) * sizeof(u32));
-        mark(Regs::ConfigRegWordOffset + set_data->reg_offset, count - 1);
-        break;
-    }
-    case PM4ItOpcode::SetContextReg: {
-        const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-        std::memcpy(&regs.reg_array[Regs::ContextRegWordOffset + set_data->reg_offset], payload,
-                    (count - 1) * sizeof(u32));
-        mark(Regs::ContextRegWordOffset + set_data->reg_offset, count - 1);
-        break;
-    }
-    case PM4ItOpcode::SetShReg: {
-        const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-        // The compute program range goes to the queue's cs_state, not to regs.
-        if (!(set_data->reg_offset >= 0x200 &&
-              set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4))) {
-            std::memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset], payload,
-                        (count - 1) * sizeof(u32));
-            mark(Regs::ShRegWordOffset + set_data->reg_offset, count - 1);
-        }
-        break;
-    }
-    case PM4ItOpcode::SetUconfigReg: {
-        const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-        std::memcpy(&regs.reg_array[Regs::UconfigRegWordOffset + set_data->reg_offset], payload,
-                    (count - 1) * sizeof(u32));
-        mark(Regs::UconfigRegWordOffset + set_data->reg_offset, count - 1);
-        break;
-    }
-    case PM4ItOpcode::IndexType:
-        regs.index_buffer_type.raw = reinterpret_cast<const PM4CmdDrawIndexType*>(header)->raw;
-        mark_field(regs.index_buffer_type);
-        break;
-    case PM4ItOpcode::DrawIndex2: {
-        const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndex2*>(header);
-        regs.max_index_size = draw_index->max_size;
-        regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
-        regs.index_base_address.base_addr_hi = draw_index->index_base_hi;
-        regs.num_indices = draw_index->index_count;
-        mark_field(regs.max_index_size);
-        mark_field(regs.index_base_address);
-        mark_field(regs.num_indices);
-        regs.draw_initiator = draw_index->draw_initiator;
-        mark_field(regs.draw_initiator);
-        break;
-    }
-    case PM4ItOpcode::DrawIndexOffset2: {
-        const auto* draw_index_off = reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
-        regs.max_index_size = draw_index_off->max_size;
-        regs.num_indices = draw_index_off->index_count;
-        regs.draw_initiator = draw_index_off->draw_initiator;
-        mark_field(regs.max_index_size);
-        mark_field(regs.num_indices);
-        mark_field(regs.draw_initiator);
-        break;
-    }
-    case PM4ItOpcode::DrawIndexAuto: {
-        const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
-        mark_field(regs.num_indices);
-        mark_field(regs.draw_initiator);
-        regs.num_indices = draw_index->index_count;
-        regs.draw_initiator = draw_index->draw_initiator;
-        break;
-    }
-    case PM4ItOpcode::NumInstances:
-        regs.num_instances.num_instances =
-            reinterpret_cast<const PM4CmdDrawNumInstances*>(header)->num_instances;
-        mark_field(regs.num_instances);
-        break;
-    case PM4ItOpcode::IndexBase: {
-        const auto* index_base = reinterpret_cast<const PM4CmdDrawIndexBase*>(header);
-        regs.index_base_address.base_addr_lo = index_base->addr_lo;
-        regs.index_base_address.base_addr_hi = index_base->addr_hi;
-        mark_field(regs.index_base_address);
-        break;
-    }
-    case PM4ItOpcode::IndexBufferSize:
-        regs.num_indices = reinterpret_cast<const PM4CmdDrawIndexBufferSize*>(header)->num_indices;
-        mark_field(regs.num_indices);
-        break;
-    case PM4ItOpcode::EventWrite: {
-        const auto* event = reinterpret_cast<const PM4CmdEventWrite*>(header);
-        if (event->event_type.Value() != EventType::SoVgtStreamoutFlush) {
-            return;
-        }
-        // TODO: handle proper synchronization, for now signal that update is done immediately
-        regs.cp_strmout_cntl.offset_update_done = 1;
-        mark_field(regs.cp_strmout_cntl);
-        break;
-    }
-    default:
-        return;
-    }
-    checksum = HashRegisterPacket(checksum, reinterpret_cast<const u32*>(header), count + 1);
+    Pm4Regs::ApplyPacket(regs, header, checksum, dirty);
 }
 
 // bbport: BB_DCB_STATS=1 — structure of graphics command buffers (read-only scan, printed every
@@ -1495,6 +1377,11 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     if (CpDecoderEnabled()) {
         cp_cursor.emplace(CpDecoder(), dcb, cp_sink, dcb_depth, false);
     }
+    // bbport BB_CP_FASTPATH (upstream 0.8, from bine): runs of register packets and padding are
+    // walked in one pass (cp_fastpath.h); not with the translator's decoder.
+    const CpFastPath::Mode fast_mode = cp_cursor ? CpFastPath::Mode::Off : CpFastPath::GetMode();
+    const CpFastPath::State fast_state{&regs, &pipe_dirty, &gfx_reg_checksum, &last_cb_extent,
+                                       &last_db_extent};
     while (true) {
         ProcessCommands();
         if (cp_cursor) {
@@ -1505,6 +1392,18 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             dcb = {packet->body.data() - 1, dcb_end}; // its packet first
         } else if (dcb.empty()) {
             break;
+        }
+        if (fast_mode != CpFastPath::Mode::Off) {
+            const u32* const at = dcb.data();
+            const u32* next;
+            {
+                BB_SECTION(ARegisters);
+                next = CpFastPath::Run(fast_state, at, at + dcb.size(), fast_mode, &num_commands);
+            }
+            if (next != at) {
+                dcb = dcb.subspan(static_cast<size_t>(next - at));
+                continue;
+            }
         }
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
@@ -1528,6 +1427,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             const u32 count = header->type3.NumWords();
             const PM4ItOpcode opcode = header->type3.opcode;
             if (!cp_cursor) {
+                BB_SECTION(ARegisters);
                 ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum, &pipe_dirty);
             }
             // DmaData to 0x3022C does nothing here (skipped below): no need to wait.
@@ -1598,74 +1498,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break; // registers: ApplyGraphicsRegisterPacket
             }
             case PM4ItOpcode::SetContextReg: {
-                const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-                const auto reg_addr = Regs::ContextRegWordOffset + set_data->reg_offset;
-                const auto* payload = reinterpret_cast<const u32*>(header + 2);
-
-                // In the case of HW, render target memory has alignment as color block operates on
-                // tiles. There is no information of actual resource extents stored in CB context
-                // regs, so any deduction of it from slices/pitch will lead to a larger surface
-                // created. The same applies to the depth targets. Fortunately, the guest always
-                // sends a trailing NOP packet right after the context regs setup, so we can use the
-                // heuristic below and extract the hint to determine actual resource dims.
-
-                switch (reg_addr) {
-                case ContextRegs::CbColor0Base:
-                case ContextRegs::CbColor1Base:
-                case ContextRegs::CbColor2Base:
-                case ContextRegs::CbColor3Base:
-                case ContextRegs::CbColor4Base:
-                case ContextRegs::CbColor5Base:
-                case ContextRegs::CbColor6Base:
-                case ContextRegs::CbColor7Base: {
-                    const auto col_buf_id = (reg_addr - ContextRegs::CbColor0Base) /
-                                            (ContextRegs::CbColor1Base - ContextRegs::CbColor0Base);
-                    ASSERT(col_buf_id < NUM_COLOR_BUFFERS);
-
-                    const auto nop_offset = header->type3.count;
-                    if (nop_offset == 0x0e || nop_offset == 0x0d || nop_offset == 0x0b) {
-                        ASSERT_MSG(payload[nop_offset] == 0xc0001000,
-                                   "NOP hint is missing in CB setup sequence");
-                        last_cb_extent[col_buf_id].raw = payload[nop_offset + 1];
-                    } else {
-                        last_cb_extent[col_buf_id].raw = 0;
-                    }
-                    break;
-                }
-                case ContextRegs::CbColor0Cmask:
-                case ContextRegs::CbColor1Cmask:
-                case ContextRegs::CbColor2Cmask:
-                case ContextRegs::CbColor3Cmask:
-                case ContextRegs::CbColor4Cmask:
-                case ContextRegs::CbColor5Cmask:
-                case ContextRegs::CbColor6Cmask:
-                case ContextRegs::CbColor7Cmask: {
-                    const auto col_buf_id =
-                        (reg_addr - ContextRegs::CbColor0Cmask) /
-                        (ContextRegs::CbColor1Cmask - ContextRegs::CbColor0Cmask);
-                    ASSERT(col_buf_id < NUM_COLOR_BUFFERS);
-
-                    const auto nop_offset = header->type3.count;
-                    if (nop_offset == 0x04) {
-                        ASSERT_MSG(payload[nop_offset] == 0xc0001000,
-                                   "NOP hint is missing in CB setup sequence");
-                        last_cb_extent[col_buf_id].raw = payload[nop_offset + 1];
-                    }
-                    break;
-                }
-                case ContextRegs::DbZInfo: {
-                    if (header->type3.count == 8) {
-                        ASSERT_MSG(payload[20] == 0xc0001000,
-                                   "NOP hint is missing in DB setup sequence");
-                        last_db_extent.raw = payload[21];
-                    } else {
-                        last_db_extent.raw = 0;
-                    }
-                    break;
-                }
-                default:
-                    break;
-                }
+                // Registers: ApplyGraphicsRegisterPacket; the target extent hints in the NOP after
+                // a color or depth target's setup (Pm4Regs::ApplyContextHints).
+                Pm4Regs::ApplyContextHints(header, last_cb_extent, last_db_extent);
                 break;
             }
             case PM4ItOpcode::SetShReg: {
@@ -2321,6 +2156,23 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             }
             dcb = NextPacket(dcb, header->type3.NumWords() + 1);
             break;
+        }
+    }
+
+    if (fast_mode == CpFastPath::Mode::Verify && seq != NoSeq) {
+        // BB_CP_FASTPATH=verify: how much was compared, every 10 s.
+        static auto last_report = std::chrono::steady_clock::now();
+        if (const auto now = std::chrono::steady_clock::now();
+            now - last_report > std::chrono::seconds(10)) {
+            last_report = now;
+            const auto& stats = CpFastPath::Stats();
+            std::printf("BB_CP_FASTPATH=verify: %llu packets in %llu runs, %llu register packets "
+                        "compared, %llu mismatches\n",
+                        (unsigned long long)stats.packets.load(std::memory_order_relaxed),
+                        (unsigned long long)stats.runs.load(std::memory_order_relaxed),
+                        (unsigned long long)stats.verified.load(std::memory_order_relaxed),
+                        (unsigned long long)stats.mismatches.load(std::memory_order_relaxed));
+            std::fflush(stdout);
         }
     }
 
