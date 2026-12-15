@@ -1,0 +1,16 @@
+Bloodborne for Android
+https://github.com/ducvd89/Bloodborne-Android
+
+Based on bbport by deadinside28 — https://github.com/deadinside28/bloodborne_pc
+
+This app is a modified version of bbport (bloodborne_pc) for Android, distributed under a
+different name as ADDITIONAL_TERMS.md section 2 requires. It is licensed under the GNU General
+Public License, version 3 or (at your option) any later version (GPL-3.0-or-later, see LICENSE).
+Code taken from bbport after its 0.7 release carries bbport's additional terms under GPLv3
+sections 7(b) and 7(e) (ADDITIONAL_TERMS.md); code from bbport 0.7 and earlier, and code from
+shadPS4, is GPL-2.0-or-later and is redistributed here under GPL-3.0-or-later as its -or-later
+clause permits. Files keep their own copyright and license notices.
+
+No game code or data is part of this project.
+
+Third-party components and their notices: tools/android/frontend/THIRD_PARTY_LICENSES.txt.

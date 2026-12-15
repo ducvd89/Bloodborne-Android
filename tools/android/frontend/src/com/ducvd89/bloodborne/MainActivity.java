@@ -408,7 +408,7 @@ public final class MainActivity extends Activity {
         TextView about=text("Bloodborne for Android"+version,12,0xff8e9097);
         about.setPadding(dp(24),dp(8),dp(14),0);
         drawer.addView(about,new LinearLayout.LayoutParams(-1,-2));
-        TextView credit=text("by ducvd89@gmail.com\ngithub.com/ducvd89/Bloodborne-Android",10,0xff6f7178);
+        TextView credit=text("by ducvd89@gmail.com\ngithub.com/ducvd89/Bloodborne-Android\n\nBased on bbport by deadinside28 — https://github.com/deadinside28/bloodborne_pc\nGPL-3.0-or-later",10,0xff6f7178);
         credit.setPadding(dp(24),dp(2),dp(14),dp(14));
         drawer.addView(credit,new LinearLayout.LayoutParams(-1,-2));
         screen.addView(drawer,frame(dp(320),-1,Gravity.LEFT));

@@ -1,3 +1,8 @@
+Based on bbport by deadinside28 — https://github.com/deadinside28/bloodborne_pc
+The app is licensed under GPL-3.0-or-later; code from bbport after its 0.7 release carries
+bbport's additional terms under GPLv3 sections 7(b) and 7(e) (ADDITIONAL_TERMS.md and NOTICE
+in the source).
+
 fexdroid: https://github.com/cobrabm12/fexdroid (MIT License, below). The app's
 Java package name comes from it; the display and input bridge libraries of earlier
 releases (libfxdisplay, libfxio) are no longer included.
