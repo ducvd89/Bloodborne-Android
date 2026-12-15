@@ -1028,6 +1028,35 @@ void Instance::CollectPhysicalMemoryInfo() {
         static_cast<u64>(std::max<s64>(available_memory - 8_GB, static_cast<s64>(local_memory)));
 }
 
+vk::ResultValue<vk::ImageFormatProperties2> Instance::GetImageFormatProperties(
+    vk::Format format, vk::ImageType type, vk::ImageTiling tiling, vk::ImageUsageFlags usage,
+    vk::ImageCreateFlags flags) const {
+    const ImageFormatKey key{format, type, tiling, usage, flags};
+    {
+        std::scoped_lock lock{image_format_mutex};
+        if (const auto it = image_format_cache.find(key); it != image_format_cache.end()) {
+            vk::ImageFormatProperties2 properties{};
+            properties.imageFormatProperties = it->second.properties;
+            return {it->second.result, properties};
+        }
+    }
+    auto answer = physical_device.getImageFormatProperties2(vk::PhysicalDeviceImageFormatInfo2{
+        .format = format,
+        .type = type,
+        .tiling = tiling,
+        .usage = usage,
+        .flags = flags,
+    });
+    // A refusal is as stable as the answer; running out of memory or a lost device is not.
+    if (answer.result == vk::Result::eSuccess ||
+        answer.result == vk::Result::eErrorFormatNotSupported) {
+        std::scoped_lock lock{image_format_mutex};
+        image_format_cache.try_emplace(
+            key, ImageFormatValue{answer.result, answer.value.imageFormatProperties});
+    }
+    return answer;
+}
+
 void Instance::CollectImageFormatInfo() {
     // Check for block texel view support using basic image format info.
     const vk::PhysicalDeviceImageFormatInfo2 block_texel_view_info{
