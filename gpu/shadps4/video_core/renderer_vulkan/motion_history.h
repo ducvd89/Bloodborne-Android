@@ -211,6 +211,43 @@ inline uint32_t JitterPhases(uint32_t render_width, uint32_t output_width) {
     return uint32_t(std::clamp(std::ceil(8.0 * ratio * ratio), 8.0, 256.0));
 }
 
+/// Texture LOD bias of the scene's materials under a temporal upscaler: log2(render / output) +
+/// `offset`, never positive. AMD's FSR 3.1 / FSR 4 guides ("Mipmap biasing") give
+/// log2(render / output) - 1, Native AA included (its jittered samples accumulate to more than
+/// one per output pixel): Quality -1.58, Balanced -1.77, Performance -2, Native AA -1.
+/// Upstream 0.8, from CharlExMachina/pera-bloodborne e40711cd by Carlos Eduardo Perez Villanueva.
+inline float UpscalerMipBias(uint32_t render_width, uint32_t output_width, float offset) {
+    if (!render_width || !output_width) {
+        return 0.0f;
+    }
+    return std::min(0.0f, float(std::log2(double(render_width) / output_width)) + offset);
+}
+
+/// How far the camera went from one frame to the next. Cameras are view-to-world 3x4 rows (the
+/// axes in columns 0-2, the position in column 3): `moved` in view units, `turned` the angle
+/// between the view axes in degrees. Upstream 0.8, from CharlExMachina/pera-bloodborne b5d7ae51
+/// by Carlos Eduardo Perez Villanueva.
+struct CameraStep {
+    float moved, turned;
+};
+inline CameraStep MeasureCameraStep(std::span<const float, 12> previous,
+                                    std::span<const float, 12> current) {
+    const double dx = current[3] - previous[3], dy = current[7] - previous[7],
+                 dz = current[11] - previous[11];
+    const double ax = previous[2], ay = previous[6], az = previous[10];
+    const double bx = current[2], by = current[6], bz = current[10];
+    const double lengths = std::sqrt((ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz));
+    const double cosine = lengths > 0.0 ? (ax * bx + ay * by + az * bz) / lengths : -1.0;
+    return {float(std::sqrt(dx * dx + dy * dy + dz * dz)),
+            float(std::acos(std::clamp(cosine, -1.0, 1.0)) * 180.0 / 3.14159265358979323846)};
+}
+/// A camera cut (FSR guides, "Camera jump cuts": the upscaler's history is reset on the first
+/// frame after one): the camera moved more than `distance` or turned more than `degrees` in one
+/// frame. Non-finite cameras count as a cut.
+inline bool IsCameraCut(CameraStep step, float distance, float degrees) {
+    return !(step.moved <= distance && step.turned <= degrees);
+}
+
 // Instanced draws (the game's foliage: up to 64 bushes or flowers per draw) also carry a hash of
 // their per-instance matrices: culling changes which objects the instances are as the camera
 // turns, often at the same instance count, and instance i then read another bush's positions
@@ -235,6 +272,17 @@ struct Anchor {
         }
         const float dx = x - other.x, dy = y - other.y, dz = z - other.z;
         return dx * dx + dy * dy + dz * dz <= MaxStep * MaxStep;
+    }
+    // Frame-generation motion gate (upstream 0.8, from SrShadowy/bloodborne_pc a5bdf0c by
+    // SrShadowy): a palette that stays the same while the object itself moves (a rider, a
+    // carried corpse) was treated as standing still.
+    bool Moved(const Anchor& other) const {
+        if (!valid || !other.valid) {
+            return false;
+        }
+        const float dx = x - other.x, dy = y - other.y, dz = z - other.z;
+        const float dist2 = dx * dx + dy * dy + dz * dz;
+        return dist2 > 1e-6f && dist2 <= MaxStep * MaxStep;
     }
 };
 
@@ -264,7 +312,10 @@ public:
         key.occurrence = 0;
         key.occurrence = gate_occurrences[key]++;
         const auto* prev = gate_previous.find(key);
-        const bool moving = prev && prev->palette != palette && prev->anchor.Near(anchor);
+        // a5bdf0c: bone palette or object position; the anchor still has to be near (a match
+        // whose object jumped is another object, as in Prepare).
+        const bool moving = prev && (prev->palette != palette || prev->anchor.Moved(anchor)) &&
+                            prev->anchor.Near(anchor);
         gate_current.emplace(key, {palette, anchor});
         stats.still += moving ? 0 : 1;
         return moving;

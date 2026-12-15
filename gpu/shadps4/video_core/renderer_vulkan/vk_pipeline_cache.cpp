@@ -1050,7 +1050,8 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
         }
     }
     auto it = graphics_pipelines.find(prepared.key);
-    if (it == graphics_pipelines.end() || !it->second) {
+    // 332a775: a pipeline the driver rejected has no handle; the draw is skipped.
+    if (it == graphics_pipelines.end() || !it->second || !it->second->Handle()) {
         return nullptr;
     }
     if (it->second->bb_fast_linked) {
@@ -1117,6 +1118,11 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         return nullptr;
     }
     if (auto found = graphics_pipelines.find(sel.graphics_key); found != graphics_pipelines.end()) {
+        // A pipeline the driver rejected has no handle: the draw is skipped. It stays in the
+        // map, so the key is not compiled again (upstream 0.8, 332a775 by Pablo Souza).
+        if (!found->second->Handle()) {
+            return nullptr;
+        }
         if (found->second->bb_fast_linked) {
             ResolveLinked(sel.graphics_key, found.value());
         }
@@ -1151,6 +1157,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         pending_graphics.erase(sel.graphics_key);
         if (const auto* pipeline = FinishPipeline(sel.graphics_key, *job)) {
             return pipeline;
+        }
+        if (graphics_pipelines.contains(sel.graphics_key)) {
+            return nullptr; // rejected by the driver (332a775): kept without a handle, skipped
         }
         // A preload the driver rejected: compiled anew below.
     }
@@ -1204,6 +1213,12 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 sel.infos, sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
         }
         NoteCompiled(std::chrono::steady_clock::now() - start);
+        if (!it->second->Handle()) {
+            // Rejected by the driver (332a775): not written to the pipeline store, so the next
+            // start does not preload it; kept in the map, so its draws are skipped at once.
+            sel.fetch_shader.reset();
+            return nullptr;
+        }
 
         RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
         ++num_new_pipelines;
@@ -1218,6 +1233,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         }
         sel.fetch_shader.reset();
     }
+    if (!it->second->Handle()) {
+        return nullptr; // rejected by the driver (332a775)
+    }
     it->second->bb_used = true;
     return it->second.get();
 }
@@ -1225,6 +1243,11 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 const GraphicsPipeline* PipelineCache::FinishPipeline(const GraphicsPipelineKey& key,
                                                       PendingPipeline& job) {
     if (!job.pipeline) {
+        return nullptr;
+    }
+    if (!job.pipeline->Handle()) {
+        // Rejected by the driver (332a775): kept without a handle, not stored, draws skipped.
+        graphics_pipelines[key] = std::move(job.pipeline);
         return nullptr;
     }
     if (!job.preloaded) {
@@ -1389,7 +1412,7 @@ void PipelineCache::ResolveLinked(const GraphicsPipelineKey& key,
     }
     const std::shared_ptr<PendingPipeline> job = opt->second;
     optimizing.erase(opt);
-    if (!job->pipeline) {
+    if (!job->pipeline || !job->pipeline->Handle()) {
         slot->bb_fast_linked = false; // the linked one stays
         return;
     }

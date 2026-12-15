@@ -1237,6 +1237,11 @@ void TemporalUpscaler::Run() {
                 vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral, all, rw);
 
     camera_motion.RecordMotion(input_depth_view, *motion_view, w, h);
+    // The first frame after a camera cut starts without history (FSR guides, "Camera jump cuts";
+    // upstream 0.8): CameraMotion compares this frame's camera with the last one.
+    if (camera_motion.CameraCut()) {
+        reset = true;
+    }
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
@@ -1473,10 +1478,21 @@ std::array<u32, 2> TemporalUpscaler::SceneSize(u32 w, u32 h) const {
 }
 
 float TemporalUpscaler::SceneMipBias() const {
-    if (!Active() || BbSettings::Get().upscaler == BbSettings::UpscalerTaa) return 0.0f;
-    const float render = float(BbSettings::Get().active_render_width.load());
-    const float output = float(Scaled() ? target_width : 1920u);
-    return render > 0.0f && render < output ? std::log2(render / output) : 0.0f;
+    const int upscaler = BbSettings::Get().upscaler;
+    if (!Active() || upscaler == BbSettings::UpscalerTaa) {
+        return 0.0f;
+    }
+    // FSR scene mip bias (upstream 0.8, from CharlExMachina/pera-bloodborne e40711cd by Carlos
+    // Eduardo Perez Villanueva): AMD's FSR 3.1 / FSR 4 guides give log2(render / output) - 1, at
+    // Native AA too (-1). BB_SCENE_MIP_BIAS_OFFSET=<offset> replaces the -1 (0: the bias before,
+    // none at Native AA). DLSS and GSR 2 keep log2(render / output).
+    static const float fsr_offset = [] {
+        const char* env = std::getenv("BB_SCENE_MIP_BIAS_OFFSET");
+        return env && env[0] ? std::clamp(float(std::atof(env)), -4.0f, 0.0f) : -1.0f;
+    }();
+    const bool fsr = upscaler == BbSettings::UpscalerFsr3 || BbSettings::IsFsr4(upscaler);
+    return Motion::UpscalerMipBias(BbSettings::Get().active_render_width.load(),
+                                   Scaled() ? target_width : 1920u, fsr ? fsr_offset : 0.0f);
 }
 
 bool TemporalUpscaler::Scaled() const {

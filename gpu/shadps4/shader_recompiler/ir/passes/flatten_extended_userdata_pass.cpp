@@ -233,7 +233,11 @@ void RunSrtProgram(const u32* program, const u32* user_data, u32* flat) {
         case OpPushDyn: {
             const u32 offset = ((word & ~OpZeroed) == OpPushImm ? code[pc++] : values[--count]) << 2;
             u64 next = 0;
-            if (!zeroed) {
+            // SRT walker null tables (upstream 0.8, from ayozetr/bloodborne_linux 4a001fa5 by
+            // ayozetr and nick24051998): a table pointer the game left null is no fault; its
+            // whole subtree reads zero (a null pointer stays null below it). Before, each load
+            // through it faulted and restarted the walk, once per load per draw.
+            if (!zeroed && pointer) {
                 faulted = op;
                 std::memcpy(&next, pointer + offset, sizeof(next));
             }
@@ -249,7 +253,7 @@ void RunSrtProgram(const u32* program, const u32* user_data, u32* flat) {
             const bool imm = (word & ~OpZeroed) == OpCopyImm;
             const u32 offset = (imm ? code[pc++] : values[--count]) << 2;
             u32 value = 0;
-            if (!zeroed) {
+            if (!zeroed && pointer) { // null table (4a001fa5): zero
                 faulted = op;
                 std::memcpy(&value, pointer + offset, sizeof(value));
             }

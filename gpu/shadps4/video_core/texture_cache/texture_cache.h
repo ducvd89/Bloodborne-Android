@@ -392,6 +392,9 @@ private:
 
     /// Copies image memory back to CPU.
     void DownloadImageMemory(ImageId image_id, bool sync = false);
+    /// The collector: whether the image holds GPU data its memory lacks (written back first).
+    /// `compare`: a maybe CPU-written one is checked against its bytes (else counted as such).
+    bool KeepsGpuData(const Image& image, bool compare);
 
     /// Thread function for copying downloaded images out to CPU memory.
     void DownloadedImagesThread(const std::stop_token& token);
