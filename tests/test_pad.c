@@ -63,6 +63,19 @@ int main(void) {
     assert(pad_read_state(1,&data)==0 && data.l2==255 && data.buttons==BTN_L2);
     inject(path,"");
     assert(pad_read_state(1,&data)==0 && data.buttons==0 && data.l2==0 && data.r2==0);
+    /* The press that closes the text dialog stays out of the game until it is released; the next
+     * press reaches it. */
+    capture=1;
+    inject(path,"cross");
+    assert(pad_read_state(1,&data)==0 && data.buttons==0);
+    capture=0;
+    assert(pad_read_state(1,&data)==0 && !(data.buttons & BTN_CROSS));
+    inject(path,"");
+    assert(pad_read_state(1,&data)==0 && data.buttons==0);
+    inject(path,"cross");
+    assert(pad_read_state(1,&data)==0 && (data.buttons & BTN_CROSS));
+    inject(path,"");
+    assert(pad_read_state(1,&data)==0 && data.buttons==0);
 
     SDL_VirtualJoystickTouchpadDesc touch={.nfingers=2};
     SDL_VirtualJoystickDesc desc;
@@ -145,5 +158,21 @@ int main(void) {
     SDL_Quit();
     unlink(path);
     unlink(config);
-    puts("PASS: pad ABI, touchpad, controller, keyboard/mouse bindings, camera, overlay and focus suppression");
+    /* The round dead zone: inside it the centre; along one axis as the per-axis one; a push close
+     * to an axis keeps its small part of the other one (per axis it was dropped). */
+    {
+        const int dz=pad_deadzone, outer=pad_deadzone_outer;
+        pad_deadzone=10; pad_deadzone_outer=127;
+        uint8_t x=0, y=0;
+        stick_round(6,6,&x,&y); assert(x==128 && y==128);       /* length 8.5: inside */
+        stick_round(0,-9,&x,&y); assert(x==128 && y==128);
+        stick_round(127,0,&x,&y); assert(x==255 && y==128);     /* full: full */
+        stick_round(-128,0,&x,&y); assert(x==0 && y==128);
+        stick_round(0,40,&x,&y); assert(x==128 && y==161);      /* 128 + 128*30/117 */
+        stick_round(8,100,&x,&y);                               /* per axis: x 128 */
+        assert(x>=133 && x<=136 && y>=225 && y<=228);
+        stick_round(127,127,&x,&y); assert(x==255 && y==255);   /* a square gate's corner */
+        pad_deadzone=dz; pad_deadzone_outer=outer;
+    }
+    puts("PASS: pad ABI, touchpad, controller, keyboard/mouse bindings, camera, overlay and focus suppression, round dead zone");
 }

@@ -24,6 +24,13 @@ final class PadBridge {
     private int virtualLx=128, virtualLy=128, virtualRx=128, virtualRy=128, virtualL2, virtualR2;
     private boolean virtualLeftActive, virtualRightActive;
     private boolean queued;
+    /** Buttons still held from before the last reset (the drawer, the text dialog, focus loss): kept out of the game until
+     *  released, so the press that closed the drawer or the dialog is not a new press in the game (Android repeats a held
+     *  key's ACTION_DOWN). The analog triggers likewise until they are let go. (upstream 0.8, from deadinside28/bloodborne_pc
+     *  7b91c04 by deadinside; based on bloodborne-mac/bloodborne-runtime@a4a82dc by Pablo Souza, GPL-2.0-or-later) */
+    private boolean maskL2, maskR2, maskHat;
+    /** The pad's own trigger and hat values, before the masks. */
+    private int rawL2, rawR2, rawHatX, rawHatY;
     /** The 16 button names, in the order the remap menu lists them. */
     static final String[] BUTTONS={"cross","circle","square","triangle","l1","r1","l2","r2","l3","r3","options","touchpad","up","down","left","right"};
     private static final int TRIGGER_PRESS=64;
@@ -93,6 +100,9 @@ final class PadBridge {
     boolean key(KeyEvent e) {
         String name=name(e);
         if (name==null) return false;
+        // A repeat of a key whose first press this bridge did not see (it was down at the last reset): held from the
+        // drawer or the dialog, it stays out of the game until it is released.
+        if (e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()>0 && !keys.contains(name)) return true;
         if (e.getAction()==KeyEvent.ACTION_DOWN) keys.add(name);
         else if (e.getAction()==KeyEvent.ACTION_UP) keys.remove(name);
         // Publish button transitions immediately; the runtime samples at 20 ms intervals.
@@ -102,19 +112,41 @@ final class PadBridge {
 
     boolean motion(MotionEvent e) {
         if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false;
-        lx=stick(e.getAxisValue(MotionEvent.AXIS_X));
-        ly=stick(e.getAxisValue(MotionEvent.AXIS_Y));
-        rx=stick(e.getAxisValue(MotionEvent.AXIS_Z));
-        ry=stick(e.getAxisValue(MotionEvent.AXIS_RZ));
-        l2=trigger(Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER),e.getAxisValue(MotionEvent.AXIS_BRAKE)));
-        r2=trigger(Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER),e.getAxisValue(MotionEvent.AXIS_GAS)));
-        hatX=Math.round(e.getAxisValue(MotionEvent.AXIS_HAT_X));
-        hatY=Math.round(e.getAxisValue(MotionEvent.AXIS_HAT_Y));
+        int[] left=sticks(e.getAxisValue(MotionEvent.AXIS_X),e.getAxisValue(MotionEvent.AXIS_Y));
+        int[] right=sticks(e.getAxisValue(MotionEvent.AXIS_Z),e.getAxisValue(MotionEvent.AXIS_RZ));
+        lx=left[0]; ly=left[1]; rx=right[0]; ry=right[1];
+        rawL2=trigger(Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER),e.getAxisValue(MotionEvent.AXIS_BRAKE)));
+        rawR2=trigger(Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER),e.getAxisValue(MotionEvent.AXIS_GAS)));
+        rawHatX=Math.round(e.getAxisValue(MotionEvent.AXIS_HAT_X));
+        rawHatY=Math.round(e.getAxisValue(MotionEvent.AXIS_HAT_Y));
+        // A trigger or d-pad (hat) held through the last reset counts again once it is let go (as the buttons, key()).
+        if (maskL2 && rawL2<TRIGGER_RELEASED) maskL2=false;
+        if (maskR2 && rawR2<TRIGGER_RELEASED) maskR2=false;
+        if (maskHat && rawHatX==0 && rawHatY==0) maskHat=false;
+        l2=maskL2 ? 0 : rawL2; r2=maskR2 ? 0 : rawR2;
+        hatX=maskHat ? 0 : rawHatX; hatY=maskHat ? 0 : rawHatY;
         if (!queued) { queued=true; handler.postDelayed(() -> { queued=false; write(); },8); }
         return true;
     }
 
-    private static int stick(float v) { return Math.abs(v)<0.06f ? 128 : Math.max(0,Math.min(255,Math.round((v+1)*127.5f))); }
+    private static final float DEAD_ZONE=0.06f;
+    /** Below this a trigger held through a reset counts as let go. */
+    private static final int TRIGGER_RELEASED=8;
+    /** Both axes of one stick through a round dead zone: the stick's length, not each axis, is held to
+     *  [DEAD_ZONE, 1] and mapped from 0 at its edge, keeping the direction, so a push near one axis keeps its small part of
+     *  the other one (per axis it was dropped). The PS4's 0..255 per axis is a square: a diagonal push's corner stops at
+     *  it. (upstream 0.8, from deadinside28/bloodborne_pc 7b91c04 by deadinside, the idea from ayozetr/bloodborne_linux@
+     *  a0f120f5; upstream's BB_PAD_DEADZONE_RADIAL=0 applies to the runtime's own SDL pads, not to this bridge) */
+    static int[] sticks(float x,float y) {
+        double length=Math.hypot(x,y);
+        if (!(length>DEAD_ZONE)) return new int[]{128,128};
+        double reach=(length-DEAD_ZONE)/(1.0-DEAD_ZONE);
+        double widest=Math.max(Math.abs(x),Math.abs(y));
+        if (reach*widest>length) reach=length/widest;
+        double scale=reach/length;
+        return new int[]{axis(x*scale),axis(y*scale)};
+    }
+    private static int axis(double v) { return (int)Math.max(0,Math.min(255,Math.round((v+1)*127.5))); }
     private static int trigger(float v) { return Math.max(0,Math.min(255,Math.round(v*255))); }
 
     void virtual(Set<String> buttons, int leftX, int leftY, int rightX, int rightY,
@@ -128,6 +160,7 @@ final class PadBridge {
 
     void reset() {
         keys.clear(); lx=ly=rx=ry=128; l2=r2=hatX=hatY=0;
+        maskL2=rawL2>=TRIGGER_RELEASED; maskR2=rawR2>=TRIGGER_RELEASED; maskHat=rawHatX!=0 || rawHatY!=0;
         virtualKeys.clear(); virtualLx=virtualLy=virtualRx=virtualRy=128;
         virtualL2=virtualR2=0; virtualLeftActive=virtualRightActive=false;
         write();

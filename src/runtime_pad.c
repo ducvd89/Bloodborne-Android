@@ -96,7 +96,7 @@ static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 #define PAD_CAL_TIMEOUT_US 3000000u    /* after this, an all-zero reading is accepted as the neutral */
 #define PAD_CAL_BIAS 8192              /* |neutral| past this: a biased neutral and a reduced travel */
 #define PAD_CAL_REFINE 90              /* % of the base travel a push must reach to count as the full scale */
-static int cal_enabled=-1, pad_deadzone=-1, pad_deadzone_outer=-1, cal_manual;
+static int cal_enabled=-1, pad_deadzone=-1, pad_deadzone_outer=-1, pad_deadzone_radial=-1, cal_manual;
 static int cal_have_center, cal_started, cal_quiet_count;
 static int cal_center[4], cal_prev[4], cal_manual_center[4];
 static int cal_base[4];                /* 0: normal pad; else |neutral| of a biased axis */
@@ -115,6 +115,8 @@ static void cal_load(void) {
     if (pad_deadzone<0) pad_deadzone=0; else if (pad_deadzone>126) pad_deadzone=126;
     v=getenv("BB_PAD_DEADZONE_OUTER"); pad_deadzone_outer=v && *v ? atoi(v) : 127;
     if (pad_deadzone_outer<=pad_deadzone) pad_deadzone_outer=pad_deadzone<127 ? pad_deadzone+1 : 127;
+    /* BB_PAD_DEADZONE_RADIAL=0: the dead zone per axis, as before (see stick_round). */
+    v=getenv("BB_PAD_DEADZONE_RADIAL"); pad_deadzone_radial=!(v && *v=='0');
     v=getenv("BB_PAD_CENTER");
     if (v && *v && sscanf(v,"%d,%d,%d,%d",&cal_manual_center[0],&cal_manual_center[1],
                           &cal_manual_center[2],&cal_manual_center[3])==4) {
@@ -188,11 +190,15 @@ static void cal_sample(const int16_t raw[4]) {
  * (cal_travel) is read as -128..127, so a full push reaches full deflection in both directions
  * whatever part of SDL's range the pad uses; the inner/outer dead zone (BB_PAD_DEADZONE /
  * BB_PAD_DEADZONE_OUTER) then maps that travel to the full deflection, as shadPS4 does. */
-static uint8_t stick_axis(int axis,int16_t raw) {
+static int stick_travel(int axis,int16_t raw) {
     const int d=raw-cal_center[axis];
     const int travel=cal_travel(axis,d>=0 ? 1 : 0);
     int v=travel>0 ? (int)((long long)d*128/travel) : 0;
     if (v>127) v=127; else if (v<-128) v=-128;
+    return v;
+}
+static uint8_t stick_axis(int axis,int16_t raw) {
+    int v=stick_travel(axis,raw);
     const int mag=abs(v);
     if (mag<=pad_deadzone || pad_deadzone>=pad_deadzone_outer) v=0;
     else {
@@ -202,6 +208,28 @@ static uint8_t stick_axis(int axis,int16_t raw) {
     }
     int x=v+128;
     return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x);
+}
+/* Both axes of one stick through a round dead zone: the stick's length, not each axis, is held
+ * to [BB_PAD_DEADZONE, BB_PAD_DEADZONE_OUTER] and mapped from 0 at its edge, keeping the
+ * direction, so a push near one axis keeps its small part of the other one. The idea is from
+ * ayozetr/bloodborne_linux@a0f120f5 (GPL-3.0: not copied; implemented from its description),
+ * after Lantern Engine. BB_PAD_DEADZONE_RADIAL=0 keeps the per-axis dead zone (stick_axis).
+ * (upstream 0.8, from deadinside28/bloodborne_pc 7b91c04 by deadinside) */
+static void stick_round(int x,int y,uint8_t *out_x,uint8_t *out_y) {
+    const double length=hypot((double)x,(double)y);
+    if (length<=(double)pad_deadzone || pad_deadzone>=pad_deadzone_outer) {
+        *out_x=*out_y=128;
+        return;
+    }
+    double reach=128.0*(length-(double)pad_deadzone)/(double)(pad_deadzone_outer-pad_deadzone);
+    /* The PS4's 0..255 per axis is a square: a component may not pass 127/-128, so the corner of
+     * a diagonal push stops at it (an axis push behaves as before). */
+    const double widest=fmax(fabs((double)x),fabs((double)y));
+    if (reach*widest>128.0*length) reach=128.0*length/widest;
+    const double scale=reach/length;
+    const long nx=lrint(128.0+(double)x*scale), ny=lrint(128.0+(double)y*scale);
+    *out_x=(uint8_t)(nx<0 ? 0 : nx>255 ? 255 : nx);
+    *out_y=(uint8_t)(ny<0 ? 0 : ny>255 ? 255 : ny);
 }
 static uint16_t touch_axis(float v, int max) {
     return (uint16_t)(v<=0.0f ? 0 : v>=1.0f ? max : (int)(v*max+0.5f));
@@ -487,8 +515,13 @@ static void sample_host(PadData *d) {
         cal_load();
         cal_sample(raw);
         uint8_t *axis_out[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
-        for (int i=0;i<4;++i)
-            *axis_out[i]=stick_axis(i,raw[i]); /* center 0 until the neutral is known */
+        if (pad_deadzone_radial) {
+            stick_round(stick_travel(0,raw[0]),stick_travel(1,raw[1]),&d->left_x,&d->left_y);
+            stick_round(stick_travel(2,raw[2]),stick_travel(3,raw[3]),&d->right_x,&d->right_y);
+        } else {
+            for (int i=0;i<4;++i)
+                *axis_out[i]=stick_axis(i,raw[i]); /* center 0 until the neutral is known */
+        }
         if (SDL_GetNumGamepadTouchpads(g)>0) {
             const int fingers=SDL_GetNumGamepadTouchpadFingers(g,0);
             for (int finger=0;finger<fingers && d->touch_count<2;++finger) {
@@ -647,9 +680,24 @@ static void touch_ids(PadData *d) {
     else if (!since) since=d->timestamp;
     d->touch_held_time=d->touch_count ? (uint32_t)(d->timestamp-since) : 0;
 }
+/* The press that closes the menu or the text dialog (Enter, Cross, a click) is still held when the
+ * game gets its input back: it would reach the game as a new press, which on the character's name
+ * field opens the keyboard again. Buttons held when the overlay lets go stay out of the game until
+ * they are released. Based on bloodborne-mac/bloodborne-runtime@a4a82dc by Pablo Souza
+ * (GPL-2.0-or-later). (upstream 0.8, from deadinside28/bloodborne_pc 7b91c04 by deadinside)
+ * On Android the app's drawer and text dialog are the app's (PadBridge.java does the same there). */
+static int overlay_had_input;
+static uint32_t held_from_overlay;
+static void release_overlay_presses(PadData *d) {
+    if (overlay_had_input) { held_from_overlay=d->buttons; overlay_had_input=0; }
+    held_from_overlay&=d->buttons;
+    d->buttons&=~held_from_overlay;
+    if (held_from_overlay & BTN_L2) d->l2=0;
+    if (held_from_overlay & BTN_R2) d->r2=0;
+}
 static void sample(PadData *d) {
     sample_host(d);
-    if (bbgpu_overlay_captures_input()) return;
+    if (bbgpu_overlay_captures_input()) { overlay_had_input=1; return; }
     record_sample(d);
     read_inject();
     replay_sample(d);
@@ -668,6 +716,7 @@ static void sample(PadData *d) {
     }
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
+    release_overlay_presses(d);
     touch_ids(d);
 }
 
