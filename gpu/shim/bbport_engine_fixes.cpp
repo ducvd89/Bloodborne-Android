@@ -14,6 +14,11 @@
 //   the game's function runs as it is, nothing is skipped.
 // - Character id (0x1c43ee0): an invalid id (0x8000000000000000) in the player's data
 //   (GameDataMan + 8 -> +0x690) is cleared before the save serializes it (corrupted saves).
+// - Online event without data (0x1eb3de8): the online event's case 0 copied a string from its
+//   data without checking it (a player on The Hunter's Dream crashed at 0x1eb56b7 right after the
+//   server's ss.info request timed out); an event with no data goes the unknown-event way.
+//   BB_FIX_ONLINE_EVENT=0: not installed. (upstream 0.8, from deadinside28/bloodborne_pc 2d754c6
+//   by deadinside; based on ayozetr/bloodborne_linux@eec77ba2 by ayozetr, ethan, GPL-2.0-or-later)
 // The fork's light grid hook is not taken over.
 #include "bbport_engine_fixes.h"
 #include "bbport_hook_sites.h"
@@ -44,8 +49,14 @@ constexpr std::array<u8, 6> HitPushBackEntry = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x
 constexpr u64 CharaStep = 0x1c43ee0;
 constexpr std::array<u8, 6> CharaStepEntry = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
 constexpr u64 GameDataMan = 0x553b130;
+/// The online event's case 0 (function 0x1eb3d10, r12 its data): `sub r12, -0x80`, then the
+/// string at r12 + 0x80 is copied (0x1eb5610, the fault at 0x1eb56b7 reads [0xa0]).
+constexpr u64 OnlineEventCase = 0x1eb3de8;
+constexpr std::array<u8, 4> OnlineEventCaseCode = {0x49, 0x83, 0xec, 0x80};
+/// The same function's unknown event (`xor r12d, r12d; jmp`: "could not").
+constexpr u64 OnlineEventUnknown = 0x1eb3dd0;
 
-std::atomic<u64> hits_dropped{0}, chara_ids_cleared{0};
+std::atomic<u64> hits_dropped{0}, chara_ids_cleared{0}, online_events_guarded{0};
 
 /// The play time's fraction goes to the next frame (xmm0's low float, ms: the instruction truncates it next).
 std::uint32_t PlayTimeSlot(void*, GuestRegsEx* r) {
@@ -142,15 +153,26 @@ std::uint32_t CharaStepSlot(void*, GuestRegsEx*) {
     return GUEST_HOOK_CONTINUE;
 }
 
+/// An online event of case 0 without data: the unknown-event path instead of the copy from 0x80.
+std::uint32_t OnlineEventSlot(void*, GuestRegsEx* r) {
+    if (r->gpr[GUEST_R12] != 0) return GUEST_HOOK_CONTINUE;
+    if (online_events_guarded.fetch_add(1, std::memory_order_relaxed) < 4) {
+        std::printf("Engine fixes: an online event without data went the unknown-event way\n");
+    }
+    r->rip = image_base + OnlineEventUnknown;
+    return GUEST_HOOK_JUMP;
+}
+
 /// What one fix does at install, for the log line; `no_slot` counts the fixes that lacked a slot.
-const char* Install(const char* env, u64 offset, const u8* code, std::size_t length, GuestHookEx fn, int& no_slot) {
+const char* Install(const char* env, u64 offset, const u8* code, std::size_t length, GuestHookEx fn, int& no_slot,
+                    std::initializer_list<u64> resume = {}) {
     if (const char* v = std::getenv(env); v && v[0] == '0') return "off";
     if (std::memcmp(reinterpret_cast<const void*>(image_base + offset), code, length) != 0) return "not installed (other code there)";
     if (!BbHookSites::Available(image_base + offset)) {
         ++no_slot;
         return "inactive (no hook slot)";
     }
-    return BbHookSites::Slot(image_base + offset, image_base, length, fn, nullptr) ? "on" : "not installed";
+    return BbHookSites::Slot(image_base + offset, image_base, length, fn, nullptr, resume) ? "on" : "not installed";
 }
 } // namespace
 
@@ -161,7 +183,12 @@ void PatchImage(unsigned char* image, std::uint64_t size) {
     const char* play = Install("BB_FIX_PLAY_TIME", PlayTimeConvert, PlayTimeConvertCode.data(), PlayTimeConvertCode.size(), PlayTimeSlot, no_slot);
     const char* hits = Install("BB_FIX_HIT_COLLECTOR", HitPushBack, HitPushBackEntry.data(), HitPushBackEntry.size(), HitPushBackSlot, no_slot);
     const char* chara = Install("BB_FIX_CHARA_ID", CharaStep, CharaStepEntry.data(), CharaStepEntry.size(), CharaStepSlot, no_slot);
-    std::printf("Engine fixes: high frame rate play time %s, hit collector cap %s, save character id guard %s%s\n", play, hits, chara,
-                no_slot ? " (the libbbaot.so predates these hook sites: rebuild it with a newer Rebuild Tool)" : "");
+    // Not in the hook catalog of Rebuild Tool 1.3.0 (tools/recomp/variants/hooks-patchers.txt): inactive with its libbbaot.so, on once a
+    // catalog generated from this code has the site. Not counted in no_slot: a rebuild with the current tool would not add it.
+    int online_no_slot = 0;
+    const char* online = Install("BB_FIX_ONLINE_EVENT", OnlineEventCase, OnlineEventCaseCode.data(), OnlineEventCaseCode.size(), OnlineEventSlot,
+                                 online_no_slot, {image_base + OnlineEventUnknown});
+    std::printf("Engine fixes: high frame rate play time %s, hit collector cap %s, save character id guard %s, online event guard %s%s\n", play,
+                hits, chara, online, no_slot ? " (the libbbaot.so predates these hook sites: rebuild it with a newer Rebuild Tool)" : "");
 }
 } // namespace BbEngineFixes
