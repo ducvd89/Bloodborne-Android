@@ -266,6 +266,7 @@ static ABI int32_t audio_close(int32_t handle) {
         pthread_mutex_unlock(&p->lock);
     }
     pthread_mutex_unlock(&table_lock);
+    printf("Runtime: audio port %d closed (handle %#x)%s\n",handle & 0xff,(unsigned)handle,p ? "" : ": not open");
     return p ? 0 : error;
 }
 /* `pace`: wait for this port's next period. sceAudioOutOutputs waits once for all its ports. */

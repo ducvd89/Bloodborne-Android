@@ -11,6 +11,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <pthread.h>
+#include <time.h>
 #include <sched.h>
 #include <setjmp.h>
 #include <errno.h>
@@ -246,19 +247,29 @@ static void set_host_name(const char *name) {
     pthread_setname_np(pthread_self(),host);
     bbgpu_adpf_thread_named(host);
 }
+/* A game thread that ends is logged (#249, #253: the FMOD threads ended at boot, unseen): its name, how long it
+ * ran and how it ended. The game's long-lived threads never end, so this is a few lines at most. */
+static double seconds_now(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (double)ts.tv_sec+(double)ts.tv_nsec/1e9;
+}
 static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
     set_host_name(t->name);
     if (t->guest_stack) guest_cpu_thread_stack(t->guest_stack+t->guest_stack_size,t->guest_stack_size);
     const uint64_t argument=(uint64_t)(uintptr_t)t->argument;
+    const double started=seconds_now();
+    int exited=0;
     if (!setjmp(t->exit_jump)) {
         /* bbport online: a host entry (gpu/bbnet20's NP and signaling threads) is called as host code on this thread,
          * which has a guest TCB and guest stack for the game's callbacks it makes (GuestCall); handing it to the
          * guest CPU would run the host function's arm64 code as x86-64. */
         if (t->host_entry) t->result=t->entry(t->argument);
         else t->result=(void *)(uintptr_t)guest_cpu_call((uintptr_t)t->entry,1,&argument);
-    } else guest_cpu_abandon();
+    } else { guest_cpu_abandon(); exited=1; }
+    printf("Runtime: guest thread '%s' ended after %.1f s (%s 0x%llx)\n",t->name,seconds_now()-started,
+           exited ? "pthread_exit" : "returned",(unsigned long long)(uintptr_t)t->result);
     runtime_thread_keys_cleanup();
     guest_cpu_thread_end();
     pthread_mutex_lock(&lock); t->finished=1; ++exited; pthread_mutex_unlock(&lock);

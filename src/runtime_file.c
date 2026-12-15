@@ -329,6 +329,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     if (host<0) {
         e=errno;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
+        else if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) failed, errno %d\n",guest,e);
         return -e;
     }
     struct stat s;

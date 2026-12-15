@@ -356,6 +356,9 @@ fi
 # The mixer writes s16 stereo 48 kHz into the FIFO the app plays (AudioBridge.java), only when the app
 # made it: a FIFO nobody reads would fill. libbbgpu connects to the app's socket to present.
 [ -p "$base/audio.fifo" ] && export BB_AUDIO_FIFO="$base/audio.fifo"
+# Diagnostic build for #249/#253 (black screen, the FMOD threads end at boot): the sound files the game opens and
+# reads, and the audio decoder's jobs, are logged (BB_AUDIO_TRACE=0 turns it off).
+export BB_AUDIO_TRACE="${BB_AUDIO_TRACE:-1}"
 export BB_PRESENT_SOCKET="$files/bbpresent.sock"
 export BB_SCREEN_W="${BB_SCREEN_W:-1280}" BB_SCREEN_H="${BB_SCREEN_H:-720}"
 # libbbgpu: SPIR-V of pipelines the driver rejects is written here (vk_shader_util.cpp).
