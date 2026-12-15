@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <type_traits>
 #include <utility>
 #include <boost/container/small_vector.hpp>
@@ -475,8 +476,20 @@ GraphicsPipeline::GraphicsPipeline(
         throw Serialization::CorruptData{"cached graphics pipeline rejected by the driver: " +
                                          vk::to_string(pipeline_result)};
     }
-    ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
-               vk::to_string(pipeline_result));
+    if (pipeline_result != vk::Result::eSuccess) {
+        // Driver-rejected graphics pipelines (upstream 0.8, from bloodborne-mac/bloodborne-runtime
+        // 332a775 by Pablo Souza): the pipeline stays without a handle, the cache returns none
+        // for its key and the draws are skipped instead of stopping the game.
+        static std::atomic<u64> rejected{0};
+        const u64 n = rejected.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 8 || n % 256 == 0) {
+            LOG_ERROR(Render_Vulkan,
+                      "Failed to create graphics pipeline {}: {}; its draws are skipped ({} "
+                      "rejected so far)",
+                      debug_str, vk::to_string(pipeline_result), n);
+        }
+        return;
+    }
     pipeline = std::move(pipe);
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 }
