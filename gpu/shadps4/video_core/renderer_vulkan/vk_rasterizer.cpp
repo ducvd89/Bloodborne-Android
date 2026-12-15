@@ -3,6 +3,8 @@
 
 #include <dlfcn.h>
 #include <map>
+#include <mutex>
+#include <set>
 #include <unordered_set>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
@@ -3126,6 +3128,32 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline, bool dry_run) {
     return true;
 }
 
+namespace {
+/// BB_IMAGE_CLEAR_LOG=1: why a clear shader went to the game's shader instead of a Vulkan clear,
+/// once per reason and group count (upstream 0.8, #426). Reasons: 6 no cached image at the
+/// target (named separately, once per address), 7 the cached image's format is not the one the
+/// shader writes.
+bool ImageClearLog() {
+    static const bool log = [] {
+        const char* env = std::getenv("BB_IMAGE_CLEAR_LOG");
+        return env && *env && *env != '0';
+    }();
+    return log;
+}
+
+bool RejectClear(int reason, u32 dim_x) {
+    if (ImageClearLog()) {
+        static std::mutex mutex;
+        static std::set<std::pair<int, u32>> told;
+        std::scoped_lock lock{mutex};
+        if (told.emplace(reason, dim_x).second) {
+            std::printf("Image clear HLE: rejected at check %d (%u groups)\n", reason, dim_x);
+        }
+    }
+    return false;
+}
+} // namespace
+
 bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     if (!pipeline->IsCompute()) {
         return false;
@@ -3170,7 +3198,21 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
         one_layer = bool(image1_id);
     }
     if (!image1_id) {
-        return false;
+        // No image: the clear shader has nothing to replace and writes the game's memory in
+        // place (upstream 0.8, #426: an explicit limitation, the format guard below cannot fire
+        // here). BB_IMAGE_CLEAR_LOG=1 names the target once.
+        if (ImageClearLog()) {
+            static std::mutex mutex;
+            static std::set<std::pair<VAddr, u64>> told;
+            std::scoped_lock lock{mutex};
+            if (told.emplace(buf1.base_address, u64(buf1.GetSize())).second) {
+                std::printf("Image clear HLE: no image at %#llx+%llu (the shader writes the "
+                            "game's memory in place)\n",
+                            (unsigned long long)buf1.base_address,
+                            (unsigned long long)buf1.GetSize());
+            }
+        }
+        return RejectClear(6, cs_pgm.dim_x);
     }
 
     // Image clear must be valid
@@ -3178,6 +3220,25 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     if ((!one_layer && image1.info.guest_size != buf1.GetSize()) ||
         image1.info.num_bits != buf1_bpp || image1.info.props.is_depth) {
         return false;
+    }
+
+    // Compute clear only on a matching format (upstream 0.8, from godlyfast/bloodborne_pc
+    // 006fa719 by Tim): vkCmdClearColorImage writes the color in the image's create format, and
+    // the cached image may have been created in another format of the same size (R32Sfloat where
+    // the game now writes R8G8B8A8Unorm: the SSR mask got the color as float bits and the blur
+    // chain smeared the world after a load). Only the format the shader writes is replaced; a
+    // mismatched or unmapped format runs the game's shader, which writes the game's memory, from
+    // which the texture cache refreshes the image. BB_CLEAR_ANY_FORMAT=1 restores the old path
+    // (upstream's experiment bit 262144 is AsyncFences in our BB_TOGGLE_FILE).
+    static const bool any_format = [] {
+        const char* env = std::getenv("BB_CLEAR_ANY_FORMAT");
+        return env && *env == '1';
+    }();
+    const vk::Format requested =
+        LiverpoolToVK::TrySurfaceFormat(buf1.GetDataFmt(), buf1.GetNumberFmt());
+    if (!any_format &&
+        (requested == vk::Format::eUndefined || requested != image1.info.pixel_format)) {
+        return RejectClear(7, cs_pgm.dim_x); // the shader runs, as with BB_HLE_OFF=4
     }
 
     // Perform image clear
