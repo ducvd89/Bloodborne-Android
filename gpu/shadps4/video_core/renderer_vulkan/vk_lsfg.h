@@ -23,6 +23,10 @@
 // instead (BB_LSFG_SYNC=host forces that); if anything else fails, frame generation is off from then
 // on and the game goes on with its own frames.
 //
+// The model is Lossless Scaling's LSFG 3.1 (default), its experimental LSFG 4.0 or MAKO-FG (bb_lsfg_state.h).
+// When LSFG 4.0 cannot start (a Lossless.dll older than 3.3, an older libbloodframe.so, the driver), LSFG 3.1
+// runs until the game restarts, with one line in the log; the saved setting stays.
+//
 // Settings: multiplier (2, 3, 4), flow scale (0.25 .. 1.0, default 0.75), performance (1: the light
 // model, default) and fp16 (1, default: half-precision SPIR-V when Lossless.dll and the GPU have it,
 // else the full-precision SPIR-V of the dll, the translated DXBC as the last resort) come from bb_lsfg_state.h (the app's live lsfg.state file; the presenter makes a
@@ -74,6 +78,10 @@ public:
     const BbLsfgState::State& Settings() const {
         return settings;
     }
+    /// The model that runs: Settings().model, but LSFG 3.1 after LSFG 4.0 could not start.
+    BbLsfgState::Model RunningModel() const {
+        return model;
+    }
     bool Paced() const {
         return pace;
     }
@@ -107,6 +115,10 @@ private:
 
     explicit Lsfg(const Instance& instance);
     bool Initialize();
+    /// Starts the library's runtime for `model`; an empty string, else why it could not.
+    std::string StartRuntime();
+    /// LSFG 4.0 could not start: says so once and runs LSFG 3.1 until the game restarts.
+    void FallBackFromLsfg4(const std::string& why);
     void LogPrecision();
     bool EnsureContext(u32 width, u32 height);
     void DestroyContext(Context& context);
@@ -124,6 +136,9 @@ private:
     u32 shared_format = 0; ///< VkFormat of the shared images
     bool pace = true;
     u32 frames_cap = 1;
+    BbLsfgState::Model model{}; ///< what runs (RunningModel)
+    std::string dll_path;       ///< LSFG 3.1 and 4.0
+    std::string model_dir;      ///< MAKO-FG
     const char* shader_set_name = "FP32"; ///< FP16, FP32 or FP32-DXBC (the stats line)
     int precision_logged = -1; ///< the shader set LogPrecision last said (-1: nothing yet)
     std::string reason_logged;

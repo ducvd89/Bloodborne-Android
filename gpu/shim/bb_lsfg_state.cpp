@@ -26,6 +26,10 @@ bool ParseModel(const char* value, Model& model) {
         model = Model::Mako;
         return true;
     }
+    if (std::strncmp(value, "lsfg4", 5) == 0) { // before "lsfg", its prefix
+        model = Model::Lsfg4;
+        return true;
+    }
     if (std::strncmp(value, "lsfg", 4) == 0) {
         model = Model::Lsfg;
         return true;
@@ -46,7 +50,7 @@ std::string BesideStateFile(const char* name) {
 } // namespace
 
 const char* ModelName(Model model) {
-    return model == Model::Mako ? "mako" : "lsfg";
+    return model == Model::Mako ? "mako" : model == Model::Lsfg4 ? "lsfg4" : "lsfg";
 }
 
 const char* FilePath() {

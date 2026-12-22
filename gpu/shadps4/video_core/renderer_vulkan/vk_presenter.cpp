@@ -995,7 +995,7 @@ void Presenter::ApplyLsfgState(const BbLsfgState::State& next) {
     if (lsfg) {
         std::printf("LSFG: now x%u, flow %.2f, performance %d, fp16 %d, model %s\n", next.multiplier,
                     static_cast<double>(next.flow), next.performance ? 1 : 0, next.fp16 ? 1 : 0,
-                    BbLsfgState::ModelName(next.model));
+                    BbLsfgState::ModelName(lsfg->RunningModel()));
     } else {
         std::printf("LSFG: off\n");
     }
