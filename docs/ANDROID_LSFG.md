@@ -12,7 +12,7 @@ It replaces FSR 3.1 frame generation (FSR 3.1 frame generation stays in Graphics
 
 ## LSFG 4.0 (experimental)
 
-The **Model** choice has a third entry, **Lossless Scaling (LSFG 4.0, experimental)**. It has not been run on a device with this app, so nothing here about its picture or speed is measured by this port.
+The **Model** choice has a third entry, **Lossless Scaling (LSFG 4.0, experimental)**. It runs on the AYN Thor (Adreno 740, Turnip Gen8 V39 Patched, 1920×1080, flow 0.65-0.75), but costs much more than LSFG 3.1: a scene of about 33 game frames per second without frame generation ran at about 20 with 2x and 16 with 4x, and turning it on stops the picture for about 2 seconds. Its picture has not been compared.
 
 - **Needs** the `Lossless.dll` of Lossless Scaling **3.3 or newer** (shader resources 401-432). The same file serves LSFG 3.1.
 - **One model:** performance mode does not apply (the app grays the switch out, the library ignores the setting). The motion search runs once per real frame and each generated frame is one pass, so Bloodframe says 3x and 4x cost little more than 2x.

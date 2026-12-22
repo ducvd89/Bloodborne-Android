@@ -353,12 +353,12 @@ final class AotBuild {
     // ---------------------------------------------------------------- the work folder
 
     /** Shards that are finished in a work folder (an object and its .stat). */
-    static int shardsDone(File work) {
+    static int shardsDone(File work) { // the tool writes libbbaot.so.000.o and its .stat
         String[] names = work.list();
         if (names == null) return 0;
         int n = 0;
         for (String name : names)
-            if (name.matches("libbbaot\\.so\\.o\\.\\d+\\.o\\.stat") && new File(work, name.substring(0, name.length() - 5)).isFile()) ++n;
+            if (name.matches("libbbaot\\.so\\.(o\\.)?\\d+\\.o\\.stat") && new File(work, name.substring(0, name.length() - 5)).isFile()) ++n;
         return n;
     }
     /** What a resumed build has behind it, in percent of the bar: the finished shards' share of the compile. */

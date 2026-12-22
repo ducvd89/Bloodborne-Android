@@ -158,11 +158,11 @@ public final class AotBuildTest {
         // ---- the work folder
         File work = Files.createTempDirectory("bbwork").toFile();
         for (int i = 0; i < 20; ++i) {
-            String n = String.format("libbbaot.so.o.%03d.o", i);
+            String n = String.format("libbbaot.so.%03d.o", i);
             Files.write(new File(work, n).toPath(), new byte[]{1});
             if (i != 7) Files.write(new File(work, n + ".stat").toPath(), new byte[]{1}); // shard 7 has no .stat: not finished
         }
-        Files.write(new File(work, "libbbaot.so.o.030.o.stat").toPath(), new byte[]{1}); // a .stat without its object: not finished
+        Files.write(new File(work, "libbbaot.so.030.o.stat").toPath(), new byte[]{1}); // a .stat without its object: not finished
         Files.write(new File(work, "compile.txt").toPath(), new byte[]{1});
         check(AotBuild.shardsDone(work) == 19, "finished shards: object and .stat both there (" + AotBuild.shardsDone(work) + ")");
         check(AotBuild.percentDone(32) == 46 && AotBuild.percentDone(64) == 93 && AotBuild.percentDone(0) == 0 && AotBuild.shardsDone(new File(work, "none")) == 0, "percent of an unfinished build");

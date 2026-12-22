@@ -258,7 +258,7 @@ libbbrecomp.so --boot <data>/boot-linked.bin --game-dir <game folder> \
 
 Outputs (in the work folder): `libbbaot.so`; `libbbaot.json` (written by the tool after it has read the `.so` back and checked the ABI version, the image hash against the boot image and the unit table; the
 json is the format of player mode: `format` 1, `kind`, `game_id`, `game_version`, `content_id`, `game_title`, `image_hash`, `image_size`, `abi_version` 2, `abi_flags`, `unit_count`, `function_count`, `tool`, `llvm`, `created`,
-`so_size`, `so_sha256`); the `--stats` file (the summary). Its name is the name of the `.so` with `.json`; `--json <file>` names another. `--clean-work` deletes the objects (`libbbaot.so.o.NNN.o`,
+`so_size`, `so_sha256`); the `--stats` file (the summary). Its name is the name of the `.so` with `.json`; `--json <file>` names another. `--clean-work` deletes the objects (`libbbaot.so.NNN.o`,
 their `.stat` files, `libbbaot.table.o`, `libbbaot.helpers.o`, `libbbaot.var*.o`, `libbbaot.so.libbbcpu-stub.so`) after the success. The app verifies the `.so` against the json (`so_size`, `so_sha256`) as it does for a PC build.
 
 ### Progress, exit status, stop and resume
@@ -294,7 +294,7 @@ bar can use these weights (a delta build: the `lift`, `variants` and `link` weig
 **Stop.** SIGTERM (or SIGINT) stops the analysis and the compile at the next function; a shard that is in the optimiser or the code generator is finished first (about a second, never more than a few); after 8 seconds the
 tool ends itself anyway. Finished shards stay in the work folder; nothing half written is left that a restart would trust (objects are written under a temporary name and renamed, the `.stat` file comes last).
 
-**Resume.** With `--resume` every finished shard leaves `libbbaot.so.o.NNN.o` and `libbbaot.so.o.NNN.o.stat` in the work folder. Run the same command again in the same folder (after a stop, a kill, a reboot) and the tool reuses every shard whose `.stat`
+**Resume.** With `--resume` every finished shard leaves `libbbaot.so.NNN.o` and `libbbaot.so.NNN.o.stat` in the work folder. Run the same command again in the same folder (after a stop, a kill, a reboot) and the tool reuses every shard whose `.stat`
 key still matches (a hash over the compiler version, the lift base, the image, every option that changes the code, the unit set, the function list, the shard's functions and the hook sites in its code; not the rest of the catalog, so a changed catalog only rebuilds the shards it reaches: docs/COMPILER.md, "Delta rebuild") and whose object has the recorded size (`--manifest` adds the object hash). `--clean-work` deletes what the next delta build needs: leave it off to keep the delta. The scan, discovery and unit-set passes, the
 variants, the table, the link and the json run again (seconds on a PC, well under a minute on a phone). The library is byte-identical to an uninterrupted build (checked: an interrupted and resumed build equals a fresh one). Start another game version, another tool version or other
 options in an empty work folder, or delete the old one. A `libbbaot.so` that exists after a kill may be half linked: only `BBR-DONE 0` makes it a result.
