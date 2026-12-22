@@ -1199,7 +1199,8 @@ public final class MainActivity extends Activity {
             if (dll.isFile() && dll.length()>0) return dll;
         return null;
     }
-    /** Bloodframe's chosen model can run: Lossless Scaling with a Lossless.dll, or MAKO-FG with its model files. */
+    /** Bloodframe's chosen model can run: Lossless Scaling (LSFG 3.1 or 4.0) with a Lossless.dll, or MAKO-FG with
+     *  its model files. */
     private boolean frameGenReady() {
         return "mako".equals(FrameGenDialog.model(setting("lsfg_model"))) ? MakoModel.installed(new File(BASE)) : losslessDll()!=null;
     }

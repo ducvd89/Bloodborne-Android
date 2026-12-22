@@ -23,23 +23,26 @@ struct AHardwareBuffer;
 
 typedef struct BbLsfgConfig {
     void* vk_get_instance_proc_addr; ///< PFN_vkGetInstanceProcAddr of the host's driver
-    const char* dll_path;            ///< the player's Lossless.dll
+    const char* dll_path;            ///< the player's Lossless.dll (LSFG 4.0: of Lossless Scaling 3.3 or newer)
     uint8_t device_uuid[16];         ///< VkPhysicalDeviceIDProperties of the host's device
     uint8_t driver_uuid[16];
     float flow_scale;                ///< user-visible, 0.25 .. 1.0 (lower: faster, coarser motion)
-    int32_t performance;             ///< 1: the light model (LSFG_3_1P), 0: the quality model
+    int32_t performance;             ///< 1: the light model (LSFG_3_1P), 0: the quality model; LSFG 4.0 has
+                                     ///< one model and ignores it
     int32_t generation_count;        ///< generated frames per real one: multiplier - 1 (1 .. 3)
     int32_t shared_format;           ///< VkFormat of the shared images (37 RGBA8, 97 RGBA16F)
     int32_t hdr;                     ///< the frames are HDR (the host has SDR frames: 0)
     int32_t fp16;                    ///< 1: the half-precision SPIR-V set of the Lossless.dll when it and the
                                      ///< GPU have it; else (and for 0) its full-precision SPIR-V set; the
                                      ///< DXBC set translated only as the last resort. bb_lsfg_shader_set
-                                     ///< says which runs and why.
+                                     ///< says which runs and why. LSFG 4.0: 1 translates its DXBC to
+                                     ///< half precision where the shaders allow it and the GPU can.
 } BbLsfgConfig;
 
 // Bloodframe 2.0 opt-in initialization. The original config layout and init symbol are unchanged.
-#define BB_LSFG_BACKEND_LSFG 0
+#define BB_LSFG_BACKEND_LSFG 0 ///< LSFG 3.1
 #define BB_LSFG_BACKEND_MAKO_EXPERIMENTAL 1
+#define BB_LSFG_BACKEND_LSFG4 2 ///< LSFG 4.0
 #define BB_LSFG_CONFIG_VERSION 2
 typedef struct BbLsfgConfigV2 {
     uint32_t struct_size;            ///< sizeof(BbLsfgConfigV2)
@@ -66,6 +69,8 @@ typedef struct BbLsfgPresent {
 
 /// Starts the runtime: the framegen instance and device, the shaders from the Lossless.dll.
 BB_LSFG_API int bb_lsfg_init(const BbLsfgConfig* config, BbLsfgInfo* info, char* err, size_t err_len);
+/// The same with a choice of backend. An unknown one is refused, so a host can try BB_LSFG_BACKEND_LSFG4
+/// and fall back to BB_LSFG_BACKEND_LSFG when the library or the Lossless.dll is too old for it.
 /// Experimental MAKO: independent motion estimator + released MAKO-FG blend; SDR RGBA8. Sync files
 /// when the device has them (sync_fd_ok), else blocking. performance selects a smaller motion search;
 /// fp16 runs Bloodframe's analysis passes in half precision (the released blend is always FP32).
@@ -105,8 +110,9 @@ BB_LSFG_API int bb_lsfg_shader_set(char* reason, size_t len);
 #define BB_LSFG_SET_FP32_SPIRV 1 ///< the Lossless.dll's full-precision SPIR-V
 #define BB_LSFG_SET_FP32_DXBC 2  ///< the dll's DXBC translated to SPIR-V by the library (the last resort)
 #define BB_LSFG_SET_MAKO_EXPERIMENTAL 3 ///< released MAKO-FG blend with Bloodframe's independent motion estimation
+#define BB_LSFG_SET_FP16_DXBC 4  ///< LSFG 4.0 only: its DXBC translated, in half precision where it allows that
 
-/// The precision the session runs: 1 half (FP16 SPIR-V), 0 full (either full-precision set); `reason`
+/// The precision the session runs: 1 half (an FP16 set), 0 full (an FP32 set); `reason`
 /// as for bb_lsfg_shader_set. Kept for hosts that only ask for the precision.
 /// Experimental MAKO: 1 when Bloodframe's analysis passes run FP16; its blend is FP32 either way.
 BB_LSFG_API int bb_lsfg_precision(char* reason, size_t len);

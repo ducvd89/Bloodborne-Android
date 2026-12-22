@@ -4,21 +4,33 @@ The game runs as a native Android (Bionic) process, so Lossless Scaling's frame 
 
 ## Using it
 
-1. Menu → **Frame generation** (right under Graphics settings): 2×, 3× or 4×, flow scale (0.25–1.0: lower is faster and the motion coarser), performance mode (the light model) and **Half precision (FP16, faster)** (on by default, see below).
+1. Menu → **Frame generation** (right under Graphics settings): 2×, 3× or 4×, flow scale (0.25–1.0: lower is faster and the motion coarser), performance mode (the light model), **Half precision (FP16, faster)** (on by default, see below) and the **Model**: LSFG 3.1 (default), LSFG 4.0 (experimental, below) or MAKO-FG (below).
 2. **Sign in with Steam** downloads just `Lossless.dll` from your own copy (QR code or name/password; nothing but the file is kept), or **Choose Lossless.dll…** copies one from your storage (a PC copy is `steamapps/common/Lossless Scaling/Lossless.dll`). The file lives in `files/bbport/Lossless.dll`; `/sdcard/Bloodborne/Lossless.dll` is used when there is no such copy.
 3. Apply: it takes effect at once, while you play (no restart). Without a Lossless.dll the game logs one line (`Lossless Scaling frame generation: no Lossless.dll`) and runs without it.
 
 It replaces FSR 3.1 frame generation (FSR 3.1 frame generation stays in Graphics settings, which needs a restart; the two menus lock each other while one is on). It sees only finished frames, without the game's motion vectors, so expect more artifacts around fast motion and the HUD than with FSR 3.1 frame generation. Messages are in `files/bbport/logs/android-game.log` (`LSFG: ...` for the state, `Bloodframe: ...` for the engine); `BB_LSFG_STATS=1` in `bbport/bionic-local.sh` logs real and generated frames a second, with the shader set in use (`FP16`, `FP32` or `FP32-DXBC`).
 
+## LSFG 4.0 (experimental)
+
+The **Model** choice has a third entry, **Lossless Scaling (LSFG 4.0, experimental)**. It has not been run on a device with this app, so nothing here about its picture or speed is measured by this port.
+
+- **Needs** the `Lossless.dll` of Lossless Scaling **3.3 or newer** (shader resources 401-432). The same file serves LSFG 3.1.
+- **One model:** performance mode does not apply (the app grays the switch out, the library ignores the setting). The motion search runs once per real frame and each generated frame is one pass, so Bloodframe says 3x and 4x cost little more than 2x.
+- **Shaders:** there are no SPIR-V sets, so they are translated from the dll's DXBC. With FP16 on, the parts the shaders mark as safe run in half precision (`Bloodframe: shaders DXBC (translated), FP16 where they allow it`, `FP16-DXBC` in the stats line); without `shaderFloat16`, or when the driver rejects that, all of it runs in FP32. The translation path is the one that ghosted on Adreno 830 for LSFG 3.1 (below); whether LSFG 4.0 is affected is unknown.
+- **Flow scale** times the frame's shorter side must be at least 17 pixels, which every size the game renders satisfies.
+- **Fallback:** when it cannot start (an older dll, an older `libbloodframe.so`, a driver that refuses its shaders or cannot run it), LSFG 3.1 runs until the game restarts, with one log line: `LSFG: LSFG 4.0 could not start (reason): LSFG 3.1 runs until the game restarts (the setting is kept)`. The saved setting is not changed; the app's menu row still names LSFG 4.0. After putting a newer dll in place, restart the game.
+
+libbbgpu calls `bb_lsfg_init_v2` with `BB_LSFG_BACKEND_LSFG4`. `lsfg.state` and bbport.ini say `model=lsfg4` / `lsfg_model=lsfg4`; without a state file, `BB_LSFG_MODEL=lsfg4`.
+
 ## MAKO-FG (experimental, Bloodframe 2.0)
 
-The Bloodframe page has a **Model** choice: Lossless Scaling, or **MAKO-FG (experimental)**. MAKO-FG needs no `Lossless.dll`:
+The **Model** choice also offers **MAKO-FG (experimental)**. MAKO-FG needs no `Lossless.dll`:
 
 1. **The APK carries the model:** `LICENSE` and `model/{weights.bin,transport.spv,ops.spv,mixture.spv}` (about 100 KB), unchanged, in `assets/mako-fg/`.
    - At build time, `tools/android/fetch_mako_model.sh` downloads them from the model's Hugging Face release at a pinned revision and checks each against the SHA-256 of Bloodframe's `mako/release.json`. `build_frontend.sh` packs them; `BB_SKIP_MAKO=1` builds without them.
    - At start, the app copies them into `bbport/mako-fg/` and checks them again (`MakoModel.java`).
 2. **The licence:** **MAKO FG by Eugenio Segala**, CC BY-NC 4.0, non-commercial use only, plus its training data's non-commercial research-and-education condition, which passes to every user. It is shown on the Bloodframe page, and its full text is appended to the app's `THIRD_PARTY_LICENSES.txt`.
-3. **Apply:** like Lossless Scaling, it switches live. `lsfg.state` gains `model=lsfg|mako`, and bbport.ini gains `lsfg_model`.
+3. **Apply:** like Lossless Scaling, it switches live. `lsfg.state` gains `model=lsfg|lsfg4|mako`, and bbport.ini gains `lsfg_model`.
 
 libbbgpu calls `bb_lsfg_init_v2` with `BB_LSFG_BACKEND_MAKO_EXPERIMENTAL` and the model folder (`BbLsfgState::FindMakoModel`: `BB_MAKO_MODEL` when it holds `weights.bin`, else `bbport/mako-fg/model`). The shared images are RGBA8, since MAKO-FG is SDR only. The log says `Bloodframe: MAKO-FG (experimental) x2, …` and `Bloodframe: MAKO-FG V1.24 blend, Bloodframe motion (…)`, and the stats line names the set `MAKO-FG`. A `libbloodframe.so` older than 2.0 has no `bb_lsfg_init_v2`, so frame generation stays off with a log line saying so.
 
@@ -44,11 +56,11 @@ Fast turns, repeating textures and scene cuts can show artifacts.
 
 ## Half precision (FP16) and the shader sets
 
-A recent Lossless.dll carries every frame generation shader three times, as resources of its RCDATA: the DXBC set (resource id N), a half-precision SPIR-V set (N + 49) and a full-precision SPIR-V set (N + 98). Bloodframe runs the dll's own SPIR-V whenever it can and translates the DXBC set (the fork's DXBC to SPIR-V translation) only as the last resort. The three sets, in the order they are tried:
+A Lossless.dll before Lossless Scaling 3.3 carries every LSFG 3.1 frame generation shader three times, as resources of its RCDATA: the DXBC set (resource id N), a half-precision SPIR-V set (N + 49) and a full-precision SPIR-V set (N + 98). Bloodframe runs the dll's own SPIR-V whenever it can and translates the DXBC set (the fork's DXBC to SPIR-V translation) only as the last resort. The three sets, in the order they are tried:
 
 1. **FP16 SPIR-V** (N + 49): the setting is on, the dll has the set and the GPU driver has `shaderFloat16` (the framegen device then enables it).
 2. **FP32 SPIR-V** (N + 98): the setting is off, or anything above fails.
-3. **DXBC (translated)**: an old Lossless.dll without the SPIR-V sets, a module the build was not checked against, or a driver that rejects the SPIR-V sets.
+3. **DXBC (translated)**: a Lossless.dll without the SPIR-V sets (Lossless Scaling 3.3 or newer dropped them; Bloodframe checked 3.3.0.0), a module the build was not checked against, or a driver that rejects the SPIR-V sets.
 
 Both SPIR-V sets are used as the dll has them; only the bindings are renumbered, from the dll's per-class numbers 0, 16, 32, 48 to consecutive ones, the order the framegen's descriptor layouts use. The modules may use only these capabilities beyond what the framegen device already requires: `Float16` for the FP16 set alone (the FP32 set must not need it), no 16-bit storage, no `Int16`, no extensions; a module that needs more, or a missing one, drops that set. Checked on the PC against a real dll: all 52 modules of each SPIR-V set (26 shaders in each of the two models) are there, pass `spirv-val`, match the framegen's descriptor layouts exactly after the renumbering and build as compute pipelines (RADV, NVIDIA). The FP32 set uses `Shader`, `StorageImageExtendedFormats`, `ImageQuery` and `StorageImageWriteWithoutFormat`; the FP16 set the same plus `Float16`.
 
@@ -58,6 +70,8 @@ A set is dropped for the whole run of the game, with a log line `Bloodframe: sha
 - the Lossless.dll has no such set (an old version), or a module the build was not checked against;
 - the GPU driver has no `shaderFloat16` (for FP16);
 - the driver rejects a shader or pipeline of the set when the context is built (the first frames): the same call builds everything again with the next set.
+
+With a 3.3 or newer dll, LSFG 3.1 therefore always runs from the translation, the path that ghosted on Adreno 830 (below); for the SPIR-V sets, keep the dll of an older version.
 
 The setting is live like the others: a change starts frame generation again (a moment of the game paused, as for the flow scale). The state file has a fourth line, `fp16=1|0`. The stats line prints `FP16`, `FP32` (the FP32 SPIR-V) or `FP32-DXBC`.
 
@@ -105,7 +119,7 @@ Generated frames only look right when each is shown for one refresh. With frame 
 
 ### Live changes
 
-The Frame generation menu writes `bbport/lsfg.state` (`multiplier=`, `flow=`, `performance=`, `fp16=`; whole file, then a rename) next to `bbport.ini`; `run-bionic.sh` writes the same file at start from `bbport.ini` and names it in `BB_LSFG_STATE_FILE`. It is the one source of truth (`BB_LSFG_MULTIPLIER` and friends (`BB_LSFG_FP16` too) are only read when there is no state file, for harnesses). The presenter looks at it at most every 250 ms, between two frames, and applies a change there and then:
+The Frame generation menu writes `bbport/lsfg.state` (`multiplier=`, `flow=`, `performance=`, `fp16=`, `model=`; whole file, then a rename) next to `bbport.ini`; `run-bionic.sh` writes the same file at start from `bbport.ini` and names it in `BB_LSFG_STATE_FILE`. It is the one source of truth (`BB_LSFG_MULTIPLIER` and friends (`BB_LSFG_FP16` too) are only read when there is no state file, for harnesses). The presenter looks at it at most every 250 ms, between two frames, and applies a change there and then:
 
 - The framegen fixes its flow scale, model, precision and generated-frame count when it starts, so every change of an on state is a new `Lsfg`: the old one waits for its last batch and the game device, destroys its context, buffers and runtime (`libbloodframe.so` stays loaded), the new one starts and makes its context with the next real frame (the first four frames only fill the history). Starting takes about as long as at launch (reading the shaders from Lossless.dll): the game pauses for that moment.
 - Off: the same teardown, then normal presents.

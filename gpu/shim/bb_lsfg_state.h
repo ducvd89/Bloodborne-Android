@@ -8,8 +8,10 @@
 //     flow=0.75         flow scale, 0.25 .. 1.0
 //     performance=1     1: the light model, 0: the quality model
 //     fp16=1            1 (default): half-precision shaders when Lossless.dll and the GPU have them
-//     model=lsfg        lsfg (default): Lossless Scaling from Lossless.dll; mako: the experimental MAKO-FG
-//                       backend of Bloodframe 2.0 (bbport/mako-fg/model, downloaded by the app)
+//     model=lsfg        lsfg (default): Lossless Scaling's LSFG 3.1 from Lossless.dll; lsfg4: its experimental
+//                       LSFG 4.0 (the Lossless.dll of Lossless Scaling 3.3 or newer; performance is ignored);
+//                       mako: the experimental MAKO-FG backend of Bloodframe 2.0 (bbport/mako-fg/model,
+//                       downloaded by the app)
 //
 // Without BB_LSFG_STATE_FILE (a harness, a desktop run) the same four settings come from the
 // environment once, at start: BB_LSFG_MULTIPLIER, BB_LSFG_FLOW_SCALE, BB_LSFG_PERFORMANCE, BB_LSFG_FP16, BB_LSFG_MODEL.
@@ -24,9 +26,10 @@ namespace BbLsfgState {
 enum class Model : u32 {
     Lsfg = 0, ///< Lossless Scaling frame generation 3.1, shaders from the player's Lossless.dll
     Mako = 1, ///< Bloodframe 2.0's experimental MAKO-FG backend (bb_lsfg_init_v2), no Lossless.dll
+    Lsfg4 = 2, ///< Lossless Scaling frame generation 4.0 (bb_lsfg_init_v2), experimental; one model
 };
 
-/// "lsfg" or "mako".
+/// "lsfg", "lsfg4" or "mako".
 const char* ModelName(Model model);
 
 struct State {

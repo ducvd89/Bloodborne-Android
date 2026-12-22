@@ -32,6 +32,10 @@ constexpr u64 WaitNs = 2'000'000'000;
 constexpr u32 FormatRgba8 = 37;   // VK_FORMAT_R8G8B8A8_UNORM
 constexpr u32 FormatRgba16f = 97; // VK_FORMAT_R16G16B16A16_SFLOAT
 
+// Set when LSFG 4.0 could not start: every later Lsfg of this run takes LSFG 3.1 at once. Only the
+// presenter's thread touches it.
+bool lsfg4_unavailable = false;
+
 std::string EnvString(const char* name) {
     const char* value = std::getenv(name);
     return value ? value : "";
@@ -178,12 +182,16 @@ bool Lsfg::Initialize() {
         std::fflush(stdout);
         return false;
     };
-    // Lossless Scaling reads its shaders from the player's Lossless.dll; MAKO-FG (Bloodframe 2.0) needs
-    // no dll but the model files the app downloads (bbport/mako-fg/model).
-    const bool mako = settings.model == BbLsfgState::Model::Mako;
-    const std::string dll = mako ? std::string{} : BbLsfgState::FindDll();
-    const std::string model_dir = mako ? BbLsfgState::FindMakoModel() : std::string{};
-    if (!mako && dll.empty()) {
+    // Lossless Scaling (3.1 and 4.0) reads its shaders from the player's Lossless.dll; MAKO-FG
+    // (Bloodframe 2.0) needs no dll but the model files the app downloads (bbport/mako-fg/model).
+    model = settings.model;
+    if (model == BbLsfgState::Model::Lsfg4 && lsfg4_unavailable) {
+        model = BbLsfgState::Model::Lsfg;
+    }
+    const bool mako = model == BbLsfgState::Model::Mako;
+    dll_path = mako ? std::string{} : BbLsfgState::FindDll();
+    model_dir = mako ? BbLsfgState::FindMakoModel() : std::string{};
+    if (!mako && dll_path.empty()) {
         return fail("no Lossless.dll: bbport/Lossless.dll or Bloodborne/Lossless.dll of shared storage");
     }
     if (mako && model_dir.empty()) {
@@ -209,23 +217,6 @@ bool Lsfg::Initialize() {
     if (mako && !api->init_v2) {
         return fail(lib_path + " is older than Bloodframe 2.0 (no bb_lsfg_init_v2): MAKO-FG needs 2.0");
     }
-
-    BbLsfgConfig config{};
-    config.vk_get_instance_proc_addr = reinterpret_cast<void*>(bb_vk_get_instance_proc_addr());
-    config.dll_path = mako ? nullptr : dll.c_str();
-    const auto props_chain = instance.GetPhysicalDevice()
-                                 .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
-    const auto& ids = props_chain.get<vk::PhysicalDeviceIDProperties>();
-    std::memcpy(config.device_uuid, ids.deviceUUID.data(), 16);
-    std::memcpy(config.driver_uuid, ids.driverUUID.data(), 16);
-    config.flow_scale = std::clamp(settings.flow, 0.25f, 1.0f);
-    config.performance = settings.performance ? 1 : 0;
-    config.fp16 = settings.fp16 ? 1 : 0;
-    config.generation_count = static_cast<int32_t>(multiplier - 1);
-    // MAKO-FG takes SDR RGBA8 only; Lossless Scaling RGBA16F unless BB_LSFG_FORMAT=rgba8.
-    shared_format = mako || EnvString("BB_LSFG_FORMAT") == "rgba8" ? FormatRgba8 : FormatRgba16f;
-    config.shared_format = static_cast<int32_t>(shared_format);
-    config.hdr = 0;
     pace = EnvFlag("BB_LSFG_PACE", true);
     chain = EnvFlag("BB_LSFG_CHAIN", true);
     if (const char* value = std::getenv("BB_LSFG_FRAMES"); value && *value) {
@@ -253,38 +244,14 @@ bool Lsfg::Initialize() {
     }
     sync_host = EnvString("BB_LSFG_SYNC") == "host";
 
-    const auto start = std::chrono::steady_clock::now();
-    char error[512] = {};
-    int started = -1;
-    if (mako) {
-        BbLsfgConfigV2 v2{};
-        v2.struct_size = sizeof v2;
-        v2.version = BB_LSFG_CONFIG_VERSION;
-        v2.backend = BB_LSFG_BACKEND_MAKO_EXPERIMENTAL;
-        v2.config = config;
-        v2.model_path = model_dir.c_str();
-        started = api->init_v2(&v2, &api->info, error, sizeof error);
-    } else {
-        started = api->init(&config, &api->info, error, sizeof error);
+    std::string error = StartRuntime();
+    if (!error.empty() && model == BbLsfgState::Model::Lsfg4) {
+        FallBackFromLsfg4(error);
+        error = StartRuntime();
     }
-    if (started != 0) {
-        return fail(error[0] ? error : "the framegen could not start");
+    if (!error.empty()) {
+        return fail(error);
     }
-    api->started = true;
-    if (!api->info.sync_fd_ok && !sync_host) {
-        std::printf("LSFG: the framegen device has no sync files: waiting on the CPU\n");
-        sync_host = true;
-    }
-    char diagnostics[768] = {};
-    api->diagnostics(diagnostics, sizeof diagnostics);
-    std::printf("Bloodframe: %s x%u, flow scale %.2f, %s model, %s images, %s sync, started in %.0f ms; %s\n",
-                mako ? "MAKO-FG (experimental)" : "Lossless Scaling", multiplier, static_cast<double>(config.flow_scale),
-                config.performance ? "performance" : "quality",
-                shared_format == FormatRgba8 ? "RGBA8" : "RGBA16F", sync_host ? "CPU" : "sync-file",
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
-                diagnostics);
-    std::fflush(stdout);
-    LogPrecision();
 
     // The game device's synchronization objects.
     const vk::Device device = instance.GetDevice();
@@ -323,6 +290,82 @@ bool Lsfg::Initialize() {
     return true;
 }
 
+void Lsfg::FallBackFromLsfg4(const std::string& why) {
+    lsfg4_unavailable = true;
+    model = BbLsfgState::Model::Lsfg;
+    std::printf("LSFG: LSFG 4.0 could not start (%s): LSFG 3.1 runs until the game restarts (the setting is kept)\n",
+                why.c_str());
+    std::fflush(stdout);
+}
+
+std::string Lsfg::StartRuntime() {
+    const bool mako = model == BbLsfgState::Model::Mako;
+    const bool lsfg4 = model == BbLsfgState::Model::Lsfg4;
+    if (lsfg4 && !api->init_v2) {
+        return "libbloodframe.so is too old for LSFG 4.0 (no bb_lsfg_init_v2)";
+    }
+    BbLsfgConfig config{};
+    config.vk_get_instance_proc_addr = reinterpret_cast<void*>(bb_vk_get_instance_proc_addr());
+    config.dll_path = mako ? nullptr : dll_path.c_str();
+    const auto props_chain = instance.GetPhysicalDevice()
+                                 .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+    const auto& ids = props_chain.get<vk::PhysicalDeviceIDProperties>();
+    std::memcpy(config.device_uuid, ids.deviceUUID.data(), 16);
+    std::memcpy(config.driver_uuid, ids.driverUUID.data(), 16);
+    config.flow_scale = std::clamp(settings.flow, 0.25f, 1.0f);
+    config.performance = settings.performance ? 1 : 0;
+    config.fp16 = settings.fp16 ? 1 : 0;
+    config.generation_count = static_cast<int32_t>(multiplier - 1);
+    // MAKO-FG takes SDR RGBA8 only; Lossless Scaling RGBA16F unless BB_LSFG_FORMAT=rgba8.
+    shared_format = mako || EnvString("BB_LSFG_FORMAT") == "rgba8" ? FormatRgba8 : FormatRgba16f;
+    config.shared_format = static_cast<int32_t>(shared_format);
+    config.hdr = 0;
+
+    const auto start = std::chrono::steady_clock::now();
+    char error[512] = {};
+    int started = -1;
+    if (mako || lsfg4) {
+        BbLsfgConfigV2 v2{};
+        v2.struct_size = sizeof v2;
+        v2.version = BB_LSFG_CONFIG_VERSION;
+        v2.backend = mako ? BB_LSFG_BACKEND_MAKO_EXPERIMENTAL : BB_LSFG_BACKEND_LSFG4;
+        v2.config = config;
+        v2.model_path = mako ? model_dir.c_str() : nullptr;
+        started = api->init_v2(&v2, &api->info, error, sizeof error);
+    } else {
+        started = api->init(&config, &api->info, error, sizeof error);
+    }
+    if (started != 0) {
+        // A library before LSFG 4.0 refuses the backend with this text.
+        if (lsfg4 && std::strstr(error, "invalid version, size, or backend")) {
+            return "libbloodframe.so is too old for LSFG 4.0";
+        }
+        return error[0] ? error : "the framegen could not start";
+    }
+    api->started = true;
+    precision_logged = -1;
+    if (!api->info.sync_fd_ok && !sync_host) {
+        std::printf("LSFG: the framegen device has no sync files: waiting on the CPU\n");
+        sync_host = true;
+    }
+    char diagnostics[768] = {};
+    api->diagnostics(diagnostics, sizeof diagnostics);
+    std::printf("Bloodframe: %s x%u, flow scale %.2f, %s model, %s images, %s sync, started in %.0f ms; %s\n",
+                mako    ? "MAKO-FG (experimental)"
+                : lsfg4 ? "Lossless Scaling LSFG 4.0 (experimental)"
+                        : "Lossless Scaling LSFG 3.1",
+                multiplier, static_cast<double>(config.flow_scale),
+                lsfg4                ? "single"
+                : config.performance ? "performance"
+                                     : "quality",
+                shared_format == FormatRgba8 ? "RGBA8" : "RGBA16F", sync_host ? "CPU" : "sync-file",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+                diagnostics);
+    std::fflush(stdout);
+    LogPrecision();
+    return {};
+}
+
 void Lsfg::LogPrecision() {
     char reason[256] = {};
     const int set = api->shader_set(reason, sizeof reason);
@@ -342,11 +385,15 @@ void Lsfg::LogPrecision() {
         shader_set_name = "FP32";
         std::printf("Bloodframe: shaders FP32 SPIR-V (%s)\n", reason);
         break;
+    case BB_LSFG_SET_FP16_DXBC: // LSFG 4.0 only
+        shader_set_name = "FP16-DXBC";
+        std::printf("Bloodframe: shaders DXBC (translated), FP16 where they allow it (%s)\n", reason);
+        break;
     case BB_LSFG_SET_MAKO_EXPERIMENTAL:
         shader_set_name = "MAKO-FG";
         std::printf("Bloodframe: MAKO-FG V1.24 blend, Bloodframe motion (%s)\n", reason);
         break;
-    default:
+    default: // BB_LSFG_SET_FP32_DXBC
         shader_set_name = "FP32-DXBC";
         std::printf("Bloodframe: shaders DXBC (translated) (%s)\n", reason);
         break;
@@ -502,6 +549,24 @@ bool Lsfg::EnsureContext(u32 width, u32 height) {
         if (next->id < 0) {
             std::printf("LSFG: creating the context failed: %s\n", error);
             ok = false;
+            // LSFG 4.0's shaders are compiled here: the driver may refuse them. The same frame size
+            // again with LSFG 3.1 (once: the model is no longer 4.0).
+            if (model == BbLsfgState::Model::Lsfg4) {
+                DestroyContext(*next);
+                if (context) {
+                    DestroyContext(*context);
+                    context.reset();
+                }
+                batch_pending = -1;
+                api->shutdown();
+                api->started = false;
+                FallBackFromLsfg4(error[0] ? error : "the context could not be created");
+                if (const std::string why = StartRuntime(); !why.empty()) {
+                    std::printf("LSFG: LSFG 3.1 could not start either: %s\n", why.c_str());
+                    return false;
+                }
+                return EnsureContext(width, height);
+            }
         }
     }
     if (!ok) {

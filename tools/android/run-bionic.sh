@@ -164,9 +164,11 @@ flow=$(setting lsfg_flow_scale)
 case $flow in 0.25|0.[3-9]|0.[3-9]0|0.[3-9]5|1.00|1.0|1) ;; *) flow=0.75 ;; esac
 performance=1; [ "$(setting lsfg_performance)" = 0 ] && performance=0
 fp16=1; [ "$(setting lsfg_fp16)" = 0 ] && fp16=0
-# lsfg_model: lsfg (Lossless Scaling, the default) or mako (Bloodframe 2.0's experimental MAKO-FG backend,
-# no Lossless.dll: the model files the app downloads into bbport/mako-fg, MakoModel.java).
-lsfg_model=lsfg; [ "$(setting lsfg_model)" = mako ] && lsfg_model=mako
+# lsfg_model: lsfg (Lossless Scaling's LSFG 3.1, the default), lsfg4 (its experimental LSFG 4.0: the Lossless.dll
+# of Lossless Scaling 3.3 or newer, else libbbgpu runs 3.1; performance mode does not apply) or mako (Bloodframe
+# 2.0's experimental MAKO-FG backend, no Lossless.dll: the model files the app downloads into bbport/mako-fg,
+# MakoModel.java).
+case $(setting lsfg_model) in mako) lsfg_model=mako ;; lsfg4) lsfg_model=lsfg4 ;; *) lsfg_model=lsfg ;; esac
 unset BB_LSFG_MODEL
 export BB_LSFG_STATE_FILE="$base/lsfg.state"
 printf 'multiplier=%s\nflow=%s\nperformance=%s\nfp16=%s\nmodel=%s\n' "$lsfg_requested" "$flow" "$performance" "$fp16" \
@@ -191,7 +193,12 @@ elif [ -n "$lsfg" ]; then
         lsfg=
     else
         unset BB_FRAME_GEN
-        echo "Lossless Scaling frame generation (Bloodframe): x$lsfg, flow scale $flow, performance mode $performance, half precision $fp16, $lsfg_dll (live: $BB_LSFG_STATE_FILE)"
+        if [ "$lsfg_model" = lsfg4 ]; then
+            lsfg_name="LSFG 4.0, experimental"; lsfg_mode=
+        else
+            lsfg_name="LSFG 3.1"; lsfg_mode=", performance mode $performance"
+        fi
+        echo "Lossless Scaling frame generation (Bloodframe, $lsfg_name): x$lsfg, flow scale $flow$lsfg_mode, half precision $fp16, $lsfg_dll (live: $BB_LSFG_STATE_FILE)"
     fi
 else
     echo "Lossless Scaling frame generation: off at start (the app's Frame generation menu turns it on while you play)"

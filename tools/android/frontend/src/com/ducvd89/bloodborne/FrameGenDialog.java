@@ -21,8 +21,9 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
-/** Frame generation by Bloodframe (libbloodframe.so in the game process), with one of two models: Lossless Scaling
- *  (on the player's own Lossless.dll) or, from Bloodframe 2.0, the experimental MAKO-FG backend (on the MAKO-FG
+/** Frame generation by Bloodframe (libbloodframe.so in the game process), with one of three models: Lossless
+ *  Scaling's LSFG 3.1 or its experimental LSFG 4.0 (both on the player's own Lossless.dll; 4.0 needs the one of
+ *  Lossless Scaling 3.3 or newer) or, from Bloodframe 2.0, the experimental MAKO-FG backend (on the MAKO-FG
  *  model files the APK carries, MakoModel).
  *  Unlike the graphics settings it applies at once, while the game runs: Apply writes bbport.ini (the next
  *  start) and bbport/lsfg.state (run-bionic.sh writes it at start; libbbgpu follows it, see
@@ -31,7 +32,7 @@ import java.util.Map;
 final class FrameGenDialog {
     private static final String[] VALUES={"0","2","3","4"};
     private static final String[] NAMES={"Off","2× frames","3× frames","4× frames"};
-    private static final String[] MODEL_NAMES={"Lossless Scaling (LSFG 3.1)","MAKO-FG"};
+    private static final String[] MODEL_NAMES={"Lossless Scaling (LSFG 3.1)","Lossless Scaling (LSFG 4.0, experimental)","MAKO-FG"};
 
     /** The Lossless.dll side, done by the activity (a file picker, the Steam dialog, the app's storage).
      *  `done` runs on the main thread when the player is back from it. */
@@ -67,8 +68,8 @@ final class FrameGenDialog {
         t.setPadding(0,dp(4),0,dp(4)); box.addView(t); return t;
     }
 
-    /** "mako" or "lsfg" (the default) from bbport.ini's lsfg_model. */
-    static String model(String setting) { return "mako".equals(setting) ? "mako" : "lsfg"; }
+    /** "lsfg4", "mako" or "lsfg" (the default) from bbport.ini's lsfg_model. */
+    static String model(String setting) { return "mako".equals(setting) ? "mako" : "lsfg4".equals(setting) ? "lsfg4" : "lsfg"; }
 
     /** The drawer row's second line. ready: the chosen model can run (Lossless.dll found, or the MAKO-FG files). */
     static String summary(String frameGeneration,String upscaler,String lsfg,String model,boolean ready) {
@@ -76,7 +77,7 @@ final class FrameGenDialog {
         if (lsfg==null || !lsfg.matches("[234]")) return "Frame generation off";
         boolean mako="mako".equals(model(model));
         if (!ready) return mako ? "MAKO-FG: download the model" : "Frame generation: needs Lossless.dll";
-        return (mako ? "MAKO-FG " : "Lossless Scaling ")+lsfg+"×";
+        return (mako ? "MAKO-FG " : "lsfg4".equals(model(model)) ? "LSFG 4.0 " : "Lossless Scaling ")+lsfg+"×";
     }
 
     void show() {
@@ -90,8 +91,8 @@ final class FrameGenDialog {
             warning.setTypeface(Typeface.DEFAULT,Typeface.BOLD); warning.setTextSize(14);
         }
         note(box,"Bloodframe is this app's frame generation engine. It adds generated frames between the game's own, "
-            +"for smoother motion, with one of two models: Lossless Scaling's frame generation (LSFG 3.1, from your own "
-            +"Lossless.dll) or MAKO-FG (included with the app). It adds a little input lag "
+            +"for smoother motion, with one of three models: Lossless Scaling's frame generation (LSFG 3.1 or the "
+            +"experimental LSFG 4.0, both from your own Lossless.dll) or MAKO-FG (included with the app). It adds a little input lag "
             +"and works best when the game already runs at 30 FPS or more.",0.8f);
         TextView heading=new TextView(activity); heading.setText("Frame generation"); heading.setTextSize(15);
         heading.setTypeface(Typeface.DEFAULT,Typeface.BOLD); heading.setPadding(0,dp(10),0,dp(4)); box.addView(heading);
@@ -130,8 +131,8 @@ final class FrameGenDialog {
             +"A change restarts frame generation for a moment, while you play.",0.7f);
         halfNote.setPadding(0,0,0,dp(4));
 
-        // Model: Lossless Scaling (grayed out until a Lossless.dll is found; its Steam download and file picker
-        // sit right under it) or MAKO-FG (its model ships in the APK).
+        // Model: Lossless Scaling's LSFG 3.1 or 4.0 (grayed out until a Lossless.dll is found; its Steam download
+        // and file picker sit right under 3.1) or MAKO-FG (its model ships in the APK).
         TextView modelHeading=new TextView(activity); modelHeading.setText("Model"); modelHeading.setTextSize(15);
         modelHeading.setTypeface(Typeface.DEFAULT,Typeface.BOLD); modelHeading.setPadding(0,dp(10),0,dp(4)); box.addView(modelHeading);
         final File base=state.getParentFile();
@@ -148,10 +149,19 @@ final class FrameGenDialog {
         dllButtons.addView(steam,new LinearLayout.LayoutParams(0,-2,1)); dllButtons.addView(choose,new LinearLayout.LayoutParams(0,-2,1));
         lsfgBox.addView(dllButtons);
         note(lsfgBox,"Needs Lossless.dll from your own Lossless Scaling on Steam: sign in to download just that file, "
-            +"or choose a copy. Performance mode is the lighter model. The engine is Bloodframe, based on lsfg-vk 1.0 "
-            +"by PancakeTAS (MIT).",0.7f);
+            +"or choose a copy. The Lossless.dll of Lossless Scaling 3.3 or newer has no ready-made SPIR-V shaders, "
+            +"so LSFG 3.1 then runs from shaders translated by Bloodframe. Performance mode is the lighter model. "
+            +"The engine is Bloodframe, based on lsfg-vk 1.0 by PancakeTAS (MIT).",0.7f);
 
-        final RadioButton makoRadio=new RadioButton(activity); makoRadio.setText(MODEL_NAMES[1]); makoRadio.setTextSize(15);
+        final RadioButton lsfg4Radio=new RadioButton(activity); lsfg4Radio.setText(MODEL_NAMES[1]); lsfg4Radio.setTextSize(15);
+        box.addView(lsfg4Radio);
+        final LinearLayout lsfg4Box=new LinearLayout(activity); lsfg4Box.setOrientation(LinearLayout.VERTICAL);
+        lsfg4Box.setPadding(dp(32),0,0,dp(4)); box.addView(lsfg4Box);
+        note(lsfg4Box,"Needs the Lossless.dll of Lossless Scaling 3.3 or newer (the file above); if LSFG 4.0 cannot "
+            +"start, LSFG 3.1 runs instead. It has one model, so performance mode does not apply. 3× and 4× cost "
+            +"not much more than 2×.",0.7f);
+
+        final RadioButton makoRadio=new RadioButton(activity); makoRadio.setText(MODEL_NAMES[2]); makoRadio.setTextSize(15);
         box.addView(makoRadio);
         final LinearLayout makoBox=new LinearLayout(activity); makoBox.setOrientation(LinearLayout.VERTICAL);
         makoBox.setPadding(dp(32),0,0,dp(4)); box.addView(makoBox);
@@ -171,21 +181,28 @@ final class FrameGenDialog {
             +"while you play. At the 30 FPS limit, the smoother frame timing applies after the next start of the game; "
             +"until then the game keeps its own timing.",0.7f);
 
-        // The two models are one choice (the dll row between them keeps them out of a RadioGroup).
-        lsfgRadio.setOnCheckedChangeListener((b,on) -> { if (on) makoRadio.setChecked(false); });
-        makoRadio.setOnCheckedChangeListener((b,on) -> { if (on) lsfgRadio.setChecked(false); });
+        // The three models are one choice (the dll row between them keeps them out of a RadioGroup).
+        // LSFG 4.0 has one model: performance mode is grayed out for it (its value is kept for the others).
+        final Runnable modelOptions=() -> performance.setEnabled(!fsr && checked(multiplier)>0 && !lsfg4Radio.isChecked());
+        final RadioButton[] models={lsfgRadio,lsfg4Radio,makoRadio};
+        for (RadioButton model:models) model.setOnCheckedChangeListener((b,on) -> {
+            if (on) for (RadioButton other:models) if (other!=b) other.setChecked(false);
+            modelOptions.run();
+        });
         makoRadio.setEnabled(makoReady && !fsr);
         final Runnable showDll=() -> {
             File dll=lossless.dll();
             dllStatus.setText(dll==null ? "Lossless.dll: not found" : "Lossless.dll: found at "+dll.getPath());
-            lsfgRadio.setEnabled(dll!=null && !fsr);
-            if (dll==null && lsfgRadio.isChecked() && makoReady) makoRadio.setChecked(true);
-            if (dll!=null && !makoRadio.isChecked()) lsfgRadio.setChecked(true);
+            lsfgRadio.setEnabled(dll!=null && !fsr); lsfg4Radio.setEnabled(dll!=null && !fsr);
+            if (dll==null && !makoRadio.isChecked() && makoReady) makoRadio.setChecked(true);
+            if (dll!=null && !makoRadio.isChecked() && !lsfg4Radio.isChecked()) lsfgRadio.setChecked(true);
         };
         steam.setOnClickListener(v -> lossless.signIn(showDll));
         choose.setOnClickListener(v -> lossless.choose(showDll));
         String modelInitial=model(get(ini,"lsfg_model","lsfg"));
-        if ("mako".equals(modelInitial) && makoReady) makoRadio.setChecked(true); else lsfgRadio.setChecked(true);
+        if ("mako".equals(modelInitial) && makoReady) makoRadio.setChecked(true);
+        else if ("lsfg4".equals(modelInitial)) lsfg4Radio.setChecked(true);
+        else lsfgRadio.setChecked(true);
         showDll.run();
 
         if (fsr) {
@@ -195,7 +212,7 @@ final class FrameGenDialog {
         } else {
             final Runnable enable=() -> {
                 boolean on=checked(multiplier)>0;
-                flow.setEnabled(on); performance.setEnabled(on); half.setEnabled(on);
+                flow.setEnabled(on); half.setEnabled(on); modelOptions.run();
             };
             multiplier.setOnCheckedChangeListener((g,id) -> enable.run());
             enable.run();
@@ -211,7 +228,7 @@ final class FrameGenDialog {
                 String flowScale=String.format(Locale.ROOT,"%.2f",0.25f+flow.getProgress()*0.05f);
                 boolean fast=performance.isChecked();
                 boolean fp16=half.isChecked();
-                String model=makoRadio.isChecked() ? "mako" : "lsfg";
+                String model=makoRadio.isChecked() ? "mako" : lsfg4Radio.isChecked() ? "lsfg4" : "lsfg";
                 boolean mako="mako".equals(model);
                 Map<String,String> changed=new LinkedHashMap<>();
                 changed.put("lsfg_multiplier",String.valueOf(m));
@@ -221,7 +238,7 @@ final class FrameGenDialog {
                 changed.put("lsfg_model",model);
                 // The running game follows lsfg.state (libbbgpu reads it): no restart.
                 boolean ok=settings.setAll(changed) && writeState(state,m,flowScale,fast,fp16,model);
-                String name=mako ? "MAKO-FG" : "Lossless Scaling";
+                String name=mako ? "MAKO-FG" : "lsfg4".equals(model) ? "LSFG 4.0" : "Lossless Scaling";
                 Toast.makeText(activity,!ok ? "Frame generation could not be saved"
                     : m>0 && mako && !MakoModel.installed(base) ? "MAKO-FG stays off: its model is not in this build"
                     : m>0 && !mako && lossless.dll()==null ? "Lossless Scaling stays off until Lossless.dll is found"
