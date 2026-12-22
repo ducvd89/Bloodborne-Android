@@ -95,7 +95,7 @@ A new phone does not need a new build when the ABI version is the same: copy the
 
 - **Native ARM64 game code** (2.0.0), **built on the phone** (new in 2.1.0): no x86 emulator, no translation while you play (see the guide above).
 - **Snapdragon GSR 2 upscaling** (default since 0.11.0): Qualcomm's upscaler made for Adreno, about 1.1 ms per frame on the Thor. FSR 3.1 is also available.
-- **Bloodframe frame generation**: 2x to 4x with FP16 and low input lag, with Lossless Scaling (needs your own `Lossless.dll`) or the experimental MAKO-FG model (a free download in the app). It pauses by itself while a movie plays.
+- **Bloodframe frame generation**: 2x to 4x with FP16 and low input lag, with Lossless Scaling (needs your own `Lossless.dll`; LSFG 3.1, or the experimental LSFG 4.0) or the experimental MAKO-FG model (a free download in the app). It pauses by itself while a movie plays.
 - **Any screen shape and resolution**: aspect ratio Auto, 4:3 to 32:9, and output from 360p up to your screen's own size.
 - **Real game speed** down to 20 FPS, instead of slow motion below 30.
 - **GPU driver included**: Turnip for Adreno 6xx/7xx and 8xx, picked for you.
@@ -156,7 +156,8 @@ The defaults are tuned on the AYN Thor: **GSR 2 Performance** at 1080p output (a
 
 Bloodframe is this port's frame generation engine ([ducvd89/bloodframe](https://github.com/ducvd89/bloodframe), based on lsfg-vk 1.0, MIT). The Bloodframe page picks the model:
 
-- **Lossless Scaling (LSFG 3.1)**, with the shaders from your own `Lossless.dll`; the page can download it through Steam sign-in.
+- **Lossless Scaling (LSFG 3.1)**, the default, with the shaders from your own `Lossless.dll`; the page can download it through Steam sign-in. The `Lossless.dll` of Lossless Scaling 3.3 or newer has no ready-made SPIR-V shaders, so LSFG 3.1 then runs from shaders Bloodframe translates.
+- **Lossless Scaling (LSFG 4.0, experimental)**: needs the `Lossless.dll` of Lossless Scaling 3.3 or newer. It has one model (performance mode does not apply), and 3x and 4x cost little more than 2x. If it cannot start, LSFG 3.1 runs instead. Not tested on a device with this app yet.
 - **MAKO-FG (experimental, Bloodframe 2.0)**: no `Lossless.dll`. The app includes the MAKO-FG V1.24 model files, unchanged (about 100 KB, checked against fixed SHA-256 checksums): **MAKO FG by Eugenio Segala**, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), non-commercial use only. Bloodframe runs the released MAKO-FG blend with its own motion estimation, not the official MAKO-FG runtime. On the AYN Thor: 2× at about 34 real + 34 generated frames/s, about 4 ms of GPU time.
 
 Recommended: **2×, performance mode on, FP16 on** (the defaults). Works best at 30 FPS or more. It works with any upscaler, and changes apply while you play. Details: [docs/ANDROID_LSFG.md](docs/ANDROID_LSFG.md).
