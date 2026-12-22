@@ -34,6 +34,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_shader_v2.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "bbport_threads.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -2226,10 +2227,15 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
     scheduler.EndRendering();
     mark();
-    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
-                            {buffer_infos.data(), buffer_infos.size()});
-
-    const vk::Pipeline handle = pipeline->Handle();
+    vk::Pipeline handle = pipeline->Handle();
+    if (auto* v2 = PrepareV2Dispatch(pipeline)) {
+        v2->pipeline->BindResources(v2->writes, v2->push_data, v2->image_infos,
+                                    v2->buffer_infos);
+        handle = v2->pipeline->Handle();
+    } else {
+        pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                                {buffer_infos.data(), buffer_infos.size()});
+    }
     const u32 dim_x = cs_program.dim_x, dim_y = cs_program.dim_y, dim_z = cs_program.dim_z;
     if (FrameCapture::Active()) {
         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
@@ -2300,10 +2306,15 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
         }
         std::tie(args, args_offset) = indirect_guard->CheckArgs(*buffer, base);
     }
-    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
-                            {buffer_infos.data(), buffer_infos.size()});
-
-    const vk::Pipeline handle = pipeline->Handle();
+    vk::Pipeline handle = pipeline->Handle();
+    if (auto* v2 = PrepareV2Dispatch(pipeline)) {
+        v2->pipeline->BindResources(v2->writes, v2->push_data, v2->image_infos,
+                                    v2->buffer_infos);
+        handle = v2->pipeline->Handle();
+    } else {
+        pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                                {buffer_infos.data(), buffer_infos.size()});
+    }
     const vk::Buffer raw_args = buffer->Handle();
     const u64 raw_offset = base;
     const auto& cs_crumb = pipeline->GetStage(Shader::SwStage::Compute);
@@ -2325,6 +2336,19 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
 
     ResetBindings(true);
     scheduler.KickRecording();
+}
+
+ShaderV2Compute::Bound* Rasterizer::PrepareV2Dispatch(const ComputePipeline* pipeline) {
+    if (!ShaderV2::ComputeOn(instance)) {
+        return nullptr;
+    }
+    if (!v2_compute) {
+        v2_compute = std::make_unique<ShaderV2Compute>(instance, scheduler,
+                                                       pipeline_cache.GetDescriptorHeap(),
+                                                       pipeline_cache.GetProfile());
+    }
+    return v2_compute->Prepare(*pipeline, CsRegs(), set_writes, push_data,
+                               buffer_cache.GetStreamBuffer());
 }
 
 u64 Rasterizer::Flush() {

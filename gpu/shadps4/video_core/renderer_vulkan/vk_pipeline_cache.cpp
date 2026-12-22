@@ -42,6 +42,7 @@
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_gpl_precompile.h"
+#include "video_core/renderer_vulkan/vk_shader_v2.h"
 #include "video_core/renderer_vulkan/vk_shader_v2_shadow.h"
 #include "video_core/renderer_vulkan/vk_shader_v2_state.h"
 #include "bbport_display.h"
@@ -1700,6 +1701,10 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
             auto& m = sel.modules[0];
             module_related_pipelines[m].emplace_back(compute_key);
         }
+    }
+    if (ShaderV2::ComputeOn(instance) && it->second->v2_code.empty()) {
+        const auto params = AmdGpu::GetParams(liverpool->GetCsRegs());
+        it->second->v2_code.assign(params.code.begin(), params.code.end());
     }
     return it->second.get();
 }

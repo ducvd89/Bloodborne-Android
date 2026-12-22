@@ -186,10 +186,13 @@ bool Enabled() {
             std::strcmp(value, "off") == 0) {
             return false;
         }
+        if (std::strcmp(value, "on") == 0) {
+            return false; // vk_shader_v2.h
+        }
         if (std::strcmp(value, "shadow") == 0) {
             return true;
         }
-        std::printf("GPU: BB_SHADER_V2=%s is not implemented here (only shadow): off\n", value);
+        std::printf("GPU: BB_SHADER_V2=%s is not implemented here (on, shadow): off\n", value);
         return false;
     }();
     return enabled;

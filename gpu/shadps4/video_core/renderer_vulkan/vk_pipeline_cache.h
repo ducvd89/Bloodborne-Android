@@ -177,6 +177,11 @@ public:
     static std::string GetShaderName(Shader::HwStage stage, u64 hash,
                                      std::optional<size_t> perm = {});
 
+    /// bbport: for the pipelines the rasterizer builds itself (vk_shader_v2_compute.h).
+    DescriptorHeap& GetDescriptorHeap() {
+        return desc_heap;
+    }
+
     auto& GetProfile() const {
         return profile;
     }
