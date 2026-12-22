@@ -23,6 +23,8 @@
 
 A port of Bloodborne (PS4, **v1.09**), not an emulator. Experimental. You need your own copy of the game.
 
+> **New in 2.5.0: a native code rebuild is required, steadier cloth, plants and effects, and Turnip Gen8 V41 Patched.** After this update the app asks you to **rebuild the native code once**: connect the charger and allow about 7 minutes on a Snapdragon 8 Gen 2. Your saves and settings stay. Native code made by an older version, or on a PC, no longer starts the game. Cloth, plants and effects now move at the right speed when the frame rate changes. The bundled Adreno driver is now StevenMXZ's Turnip Gen8 V41 Patched, and the swapped red and blue with V41 drivers are fixed. Bloodframe has a new experimental LSFG 4.0 model, which is much slower than LSFG 3.1. Updates in place from 2.4.2.
+
 > **New in 2.4.2: Infinite Health for you only, a log for black screens, and Turnip Gen8 V39 Patched.** With the Infinite Health cheat on, hostile human NPCs and hunters (Father Gascoigne, Henryk) can be defeated again: only your HP is refilled. If the game shows no picture 90 seconds after it starts, the log now records where each of its threads is, so a black screen can be reported with Menu → Report a problem. The bundled Adreno driver is now StevenMXZ's Turnip Gen8 V39 Patched (installed on the first start). No native code rebuild is needed. Updates in place from 2.4.1.
 
 > **New in 2.4.1: less CPU work, a cooler phone.** Pages the game rewrites every frame stay writable instead of trapping each write (on the AYN Thor about 8% less CPU time for the game at the same frame rate), the GPU library is built with link-time optimization, and pixel shaders let the driver fuse arithmetic. Updates in place from 2.4.0.
@@ -49,7 +51,7 @@ Menu → **Native CPU** → **Rebuild on this phone**, or the **Build on this ph
 
 | | |
 |---|---|
-| **Time** | About **6 minutes** on a Snapdragon 8 Gen 2 (AYN Thor) with the charger connected. Other phones differ; the dialog shows its estimate for your phone. |
+| **Time** | About **7 minutes** on a Snapdragon 8 Gen 2 (AYN Thor) with the charger connected. Other phones differ; the dialog shows its estimate for your phone. |
 | **Heat** | The fast cores run at full speed for the whole build. The CPU reaches about **95 °C**: take the phone out of its case and do not hold it on your lap. |
 | **Charger** | Connect it. The app asks you to confirm if you build on the battery, which is slower and uses a lot of it. |
 | **Memory** | About **4 GB of free RAM** (the app picks 1 to 4 parallel jobs to fit your free memory; the game is closed first). With less than about 1.5 GB free the build does not start: close other apps, then **Try again**. |
@@ -156,7 +158,7 @@ On **Automatic** the app uses its bundled driver for your GPU:
 
 | GPU | Driver |
 |---|---|
-| Adreno 6xx / 7xx / 8xx | Turnip Gen8 V39 Patched by StevenMXZ |
+| Adreno 6xx / 7xx / 8xx | Turnip Gen8 V41 Patched by StevenMXZ |
 | Mali G610+ (Android 15+) | PanVK V3.2, **testing only** |
 
 The phone's own Adreno driver does not run the game yet (black screen). You can also download other drivers (our Turnip 26.3.0, StevenMXZ's 26.3.0-R6 and R6 One UI) or install any adrenotools driver zip from the menu.

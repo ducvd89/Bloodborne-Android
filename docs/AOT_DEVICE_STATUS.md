@@ -107,7 +107,7 @@ themselves, memory layout.
 
 Merged: `testing` steps 2c and 2d (boot-linked image incl. libc.prx and libSceFios2.prx, jump tables, landing pads, x87
 lowering) and `recomp-hooks` phase 4b (patch variants, native hook slots). The tool is built with
-`cmake -S tools/recomp -B out/recomp-build -G Ninja -DFEX_SOURCE_DIR=/home/cid/BloodbornePC-recomp/out/recomp-fex`.
+`cmake -S tools/recomp -B out/recomp-build -G Ninja -DFEX_SOURCE_DIR=$HOME/BloodbornePC-recomp/out/recomp-fex`.
 
 ## Open issues
 

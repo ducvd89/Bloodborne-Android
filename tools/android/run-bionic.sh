@@ -279,7 +279,7 @@ export BB_VRAM_IDLE_SECONDS=${BB_VRAM_IDLE_SECONDS:-20}
 # GPU clock floor (gpu/shim/bbport_gpu_floor.h): on Qualcomm's driver libbbgpu sets it itself, follows
 # the temperature, and BB_GPU_FLOOR=0 turns it off. Turnip has no such extension: BB_GPU_FLOOR set here
 # (100: max, 1-99: percent) becomes TU_KGSL_PWR_CONSTRAINT, which only a Turnip built with
-# mesa-patches/0006 reads (not the bundled V39), and which stays for the session (no thermal gate).
+# mesa-patches/0006 reads (not the bundled V41), and which stays for the session (no thermal gate).
 case "${BB_GPU_FLOOR:-}" in
     ''|0) ;;
     100) export TU_KGSL_PWR_CONSTRAINT=${TU_KGSL_PWR_CONSTRAINT:-max} ;;

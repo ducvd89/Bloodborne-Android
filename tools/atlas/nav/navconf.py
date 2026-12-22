@@ -5,7 +5,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 _SP = Path('/tmp/claude-1000/-home-cid-BloodbornePC/90433437-7c99-4f34-884b-308ec8b4042b/scratchpad')   # dev default; override with the NAV_* variables
 MAPS = Path(os.environ.get('NAV_MAPS', _SP / 'atlas-out/maps'))      # generator output: <area>.json, features.json, atlas.json
-GAME = Path(os.environ.get('NAV_GAME', '/home/cid/BloodbornePC/game/CUSA03173'))
+GAME = Path(os.environ.get('NAV_GAME') or Path.home() / 'BloodbornePC/game/CUSA03173')
 GAME_DATA = GAME / 'dvdroot_ps4'
 OUT = Path(os.environ.get('NAV_OUT', _SP / 'nav-out'))             # graphs, reports, visualisations
 GENSRC = os.environ.get('NAV_GENSRC', str(_SP / 'gen-src'))                         # patched Hunter's Atlas generator src (collision decoder)

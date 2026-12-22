@@ -26,7 +26,9 @@ J=${BB_JOBS:-$(host_jobs)}
     || { echo "No online-module deps (OpenSSL, protobuf, CA bundle) in $prefix (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
 [[ -d $headers/share/cmake/magic_enum ]] || { echo "No header-only packages in $headers" >&2; exit 1; }
 mkdir -p "$out"
-ndk_cmake=(-DCMAKE_TOOLCHAIN_FILE="$toolchain" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$api -DANDROID_STL=c++_shared)
+# The libraries are published: file names inside them (__FILE__, asserts) start at the repository, not at this PC's folders.
+prefix_map="-ffile-prefix-map=$PWD/= -ffile-prefix-map=$(cd .local-deps && pwd -P)/=deps/"
+ndk_cmake=("-DCMAKE_C_FLAGS=$prefix_map" "-DCMAKE_CXX_FLAGS=$prefix_map" -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$api -DANDROID_STL=c++_shared)
 # This port's changes to FSR-Vulkan (gpu/patches/fsr-vulkan), applied once, as build.sh does.
 for patch in gpu/patches/fsr-vulkan/*.patch; do
     if ! git -C gpu/third_party/fsr-vulkan apply --reverse --check "$PWD/$patch" 2>/dev/null; then
@@ -36,9 +38,7 @@ done
 
 # Guest CPU: libbbcpu.so is the ahead-of-time unit engine and its platform services (cpu/CMakeLists.txt): no FEXCore, nothing but libc/libdl.
 # Built first: libbbnet20 is linked against it.
-if [[ ! -f $out/cpu/build.ninja ]]; then
-    cmake -S cpu -B "$out/cpu" -G Ninja "${ndk_cmake[@]}" -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
-fi
+cmake -S cpu -B "$out/cpu" -G Ninja "${ndk_cmake[@]}" -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
 run ninja -C "$out/cpu" -j "$J" bbcpu > "$out/cpu-build.log" 2>&1 || { grep -E "error|FAILED" "$out/cpu-build.log" | head -40 >&2; exit 1; }
 
 # GPU library: no libvulkan (gpu/shim/vk_driver_loader.cpp dlopens the driver), no X11. glslang
@@ -64,7 +64,7 @@ fi
 # BB_ANDROID_LTO=0: without link-time optimization (ThinLTO, on by default: less CPU time per draw,
 # so less heat). An existing build directory picks the option up here.
 lto=ON; [[ ${BB_ANDROID_LTO:-1} == 0 ]] && lto=OFF
-cmake -S gpu -B "$out/gpu" -DBB_LTO=$lto -DBB_NET=ON -DBB_NET_BBSC=ON "-DBB_HOST_PROTOC=$root/host-tools/bin/protoc" "-DBB_CPU_LIB=$PWD/$out/cpu/libbbcpu.so" >/dev/null
+cmake -S gpu -B "$out/gpu" "-DCMAKE_C_FLAGS=$prefix_map" "-DCMAKE_CXX_FLAGS=$prefix_map" -DBB_LTO=$lto -DBB_NET=ON -DBB_NET_BBSC=ON "-DBB_HOST_PROTOC=$root/host-tools/bin/protoc" "-DBB_CPU_LIB=$PWD/$out/cpu/libbbcpu.so" >/dev/null
 run ninja -C "$out/gpu" -j "$J" bbgpu bbnet20 > "$out/gpu-build.log" 2>&1 || { grep -v '^\[' "$out/gpu-build.log" | tail -40 >&2; exit 1; }
 
 # bin/ and lib/ side by side, executables find lib/ through $ORIGIN.

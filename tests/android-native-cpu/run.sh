@@ -7,7 +7,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 root=$PWD
 jdk="$root/.local-deps/android/jdk/usr/lib/jvm/java-27-openjdk"
-[[ -x $jdk/bin/javac ]] || jdk=/home/cid/BloodbornePC/.local-deps/android/jdk/usr/lib/jvm/java-27-openjdk
+[[ -x $jdk/bin/javac ]] || jdk=$HOME/BloodbornePC/.local-deps/android/jdk/usr/lib/jvm/java-27-openjdk
 [[ -x $jdk/bin/javac ]] || jdk=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
 out=${BB_TEST_OUT:-$root/out/android-native-cpu-test}
 rm -rf "$out"; mkdir -p "$out/classes"
