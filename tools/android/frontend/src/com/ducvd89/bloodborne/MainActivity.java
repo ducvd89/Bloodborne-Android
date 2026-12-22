@@ -92,7 +92,7 @@ public final class MainActivity extends Activity {
     private AtlasDialog atlasDialog;
     private LinearLayout atlasItem;
     /** Native CPU (the recompiled game code, required to play): its status/import page, its drawer row, the rebuild dialog (RebuildDialog:
-     *  build it on the phone or on a PC) and the full-screen message shown instead of the game when the library is missing or does not fit. */
+     *  build it on the phone) and the full-screen message shown instead of the game when the library is missing or does not fit. */
     private NativeCpuDialog nativeCpu;
     private RebuildDialog rebuild;
     /** Why the game cannot start (the last check), for the full-screen message's button. */
@@ -1122,8 +1122,8 @@ public final class MainActivity extends Activity {
         status.setVisibility(View.VISIBLE);
         new AlertDialog.Builder(this).setTitle("Bloodborne game folder")
             .setMessage("Select the extracted game folder (e.g. CUSA03173 or CUSA00900, which contains eboot.bin) or the folder "
-                +"that holds it, in your phone's storage.\n\nThe game runs as native code, which the Bloodborne Android Rebuild Tool builds "
-                +"on a PC: the folder it makes holds the game and that code (aot/), and is the one to choose."
+                +"that holds it, in your phone's storage.\n\nThe game runs as native code, which is built on this phone from your own "
+                +"game files: the app offers it when you start the game."
                 +(gameDir!=null ? "\n\nCurrent: "+gameDir : ""))
             .setPositiveButton("Choose folder",(d,w) -> {
                 Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -1468,7 +1468,7 @@ public final class MainActivity extends Activity {
                 android.os.Environment.getExternalStorageDirectory());
         } catch (Exception ex) { return null; }
     }
-    /** The game folder made by the rebuild tool holds aot/libbbaot.so + .json: copy them into the app's own files (a library cannot be
+    /** The game folder may hold aot/libbbaot.so + .json (a build on the phone leaves a copy there): copy them into the app's own files (a library cannot be
      *  loaded from shared storage); again only when they changed. Off the UI thread (a copy of ~125 MB). */
     private String nativeSyncShown="";
     private NativeCpu.Sync syncNativeCpu() {
@@ -1515,31 +1515,14 @@ public final class MainActivity extends Activity {
                 if (!hasGame()) { toast("Choose the game folder first."); askGameFolder(gameDir!=null); return; }
                 rebuild.showRebuild(full,false);
             }
-            @Override public void openUrl(String url) { MainActivity.this.openUrl(url); }
             @Override public void changed() { nativeCodeChanged(); }
             @Override public void closed() { if (!destroyed) immersive(); }
         };
-    }
-    private void openUrl(String url) {
-        try { startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url))); }
-        catch (Exception ex) { toast("No browser: "+url); }
-    }
-    /** The page in the phone's default browser app (a selector for it: no chooser, no app that merely handles the link), else a plain link. */
-    private void openInBrowser(String url) {
-        try {
-            Intent view=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE);
-            view.setSelector(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,Intent.CATEGORY_APP_BROWSER));
-            startActivity(view);
-        } catch (Exception ex) {
-            android.util.Log.w("Bloodborne","default browser: "+ex);
-            openUrl(url);
-        }
     }
     private RebuildDialog.Host rebuildHost() {
         return new RebuildDialog.Host() {
             @Override public File base() { return new File(BASE); }
             @Override public File gameDir() { return gameDir==null ? null : new File(gameDir); }
-            @Override public void openToolPage(String url) { openInBrowser(url); }
             @Override public void toast(String message) { MainActivity.this.toast(message); }
             @Override public boolean gameRunning() { Process p=game; return p!=null && p.isAlive(); }
             @Override public void stopGame(Runnable after) { worker.execute(() -> { MainActivity.this.stopGame(); main.post(() -> { if (!destroyed) after.run(); }); }); }
@@ -1547,11 +1530,6 @@ public final class MainActivity extends Activity {
                 if (destroyed || !displayReady) return;
                 status.setText("Starting Bloodborne\u2026"); status.setVisibility(View.VISIBLE);
                 worker.execute(() -> { if (game!=null) MainActivity.this.stopGame(); MainActivity.this.startGame(); });
-            }
-            @Override public void recheck() {
-                if (destroyed || !displayReady || game!=null || !hasGame()) return;
-                status.setText("Checking the game folder\u2026"); status.setVisibility(View.VISIBLE);
-                worker.execute(() -> MainActivity.this.startGame());
             }
             @Override public void quit() { finish(); }
             @Override public void report() { report.show(); }
@@ -1934,7 +1912,7 @@ public final class MainActivity extends Activity {
             return;
         }
         // The trigger rule: the installed native code, else the game folder's aot/ (imported here), else the rebuild dialog.
-        final NativeCpu.Sync synced=syncNativeCpu(); // the game folder's aot/ (from the rebuild tool or an earlier build) into bbport/aot/
+        final NativeCpu.Sync synced=syncNativeCpu(); // the game folder's aot/ (from an earlier build) into bbport/aot/
         // The game runs as native code only: without a library that fits, the message below stays instead of the game.
         final NativeCpu.State native_=nativeCpu.startState();
         final String blocker=native_.blocker();
@@ -1946,7 +1924,7 @@ public final class MainActivity extends Activity {
                 if (destroyed) return;
                 lastNeeded=needed!=null ? needed : new NativeCpu.Needed(native_.need(),blocker);
                 status.setVisibility(View.GONE); nativeRequired.show(lastNeeded.reason); if (drawerOpen) refreshDrawer();
-                // The dialog leads the way out once per folder (and again when the player chooses "Check again"); closing it leaves the message
+                // The dialog leads the way out once per folder; closing it leaves the message
                 // above, which blocks the start and has the button for it.
                 if (needed!=null && (rebuild.showing() || neededShown.add(folder))) rebuild.show(needed);
             });

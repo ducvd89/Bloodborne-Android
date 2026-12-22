@@ -366,7 +366,7 @@ public final class AotBuildService extends Service {
         catch (IOException ignored) {}
     }
 
-    /** BBR-DONE 0: the pair goes through the same checks as a pair from a PC, into bbport/aot, and a copy into the game folder's aot/. */
+    /** BBR-DONE 0: the pair goes through the same checks as an imported pair, into bbport/aot, and a copy into the game folder's aot/. */
     private void install(File base, File gameDir, File work, long ms, PrintWriter log, boolean keepWork) {
         update(s -> { s.phase = Phase.INSTALLING; s.label = "Checking and installing"; s.fraction = 1; s.elapsedMs = ms; s.etaSeconds = 0; });
         notifyNow();

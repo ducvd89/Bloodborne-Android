@@ -124,6 +124,7 @@ public final class AotBuildTest {
         AotBuild.Plan plan = AotBuild.plan(true, 9 * gb, 20L << 30, thor, false);
         check(plan.blocker == null && plan.jobs == 4 && plan.etaSeconds > 300 && plan.storageNeed == AotBuild.STORAGE_NEED, "a good phone can build");
         check(AotBuild.plan(false, 9 * gb, 20L << 30, thor, false).blocker.contains("arm64"), "not arm64: blocked");
+        check(AotBuild.plan(true, 9 * gb, 800L << 20, thor, false).blocker.contains("Delete files or apps") && AotBuild.plan(true, gb, 20L << 30, thor, false).blocker.contains("Close other apps"), "a blocked build says what to do");
         check(AotBuild.plan(true, gb, 20L << 30, thor, false).blocker.contains("free memory"), "1 GB free: blocked by memory");
         check(AotBuild.plan(true, (long) (1.6 * gb), 20L << 30, thor, false).blocker == null && AotBuild.plan(true, (long) (1.6 * gb), 20L << 30, thor, false).jobs == 1, "1.6 GB free: one job");
         check(AotBuild.plan(true, 9 * gb, 800L << 20, thor, false).blocker.contains("free storage"), "800 MB of storage: blocked");

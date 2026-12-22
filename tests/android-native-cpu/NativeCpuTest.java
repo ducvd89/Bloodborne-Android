@@ -128,8 +128,9 @@ public final class NativeCpuTest {
             Files.write(NativeCpu.so(b4).toPath(), damaged);
             check(NativeCpu.checksumProblem(b4, st4.info) != null && NativeCpu.checksumProblem(b4, st4.info).contains("checksum"), "a damaged library is caught by its checksum");
             check(NativeCpu.NEEDED_TEXT.startsWith("Bloodborne runs as native ARM64 code made from your own game files.") && NativeCpu.NEEDED_TEXT.contains("saves are not touched"), "the message text");
-            check(NativeCpu.ABI_VERSION == 2, "this app takes ABI 2 (Rebuild Tool 1.2.0)");
-            check("https://github.com/ducvd89/Bloodborne-android-rebuild-tool/releases/latest".equals(NativeCpu.DOWNLOAD_URL) && "https://github.com/ducvd89/Bloodborne-android-rebuild-tool#how-to-use-it".equals(NativeCpu.GUIDE_URL), "the two links");
+            check(NativeCpu.ABI_VERSION == 2, "this app takes ABI 2");
+            for (String text : new String[]{NativeCpu.NEEDED_TEXT, NativeCpu.NEEDED_UPDATE, NativeCpu.NEEDED_MISSING})
+                check(!text.matches("(?s).*(\\bPC\\b|\\bMac\\b|computer|Rebuild Tool|http).*"), "building on this phone is the only way named: " + text);
         }
 
         // refusals (each leaves the installed pair alone)
@@ -304,7 +305,7 @@ public final class NativeCpuTest {
             check(!st.ready() && st.need() == NativeCpu.Need.UPDATE && NativeCpu.NEEDED_UPDATE.equals(st.blocker())
                 && "App updated: rebuild required".equals(NativeCpu.summary(st)), "old hash: blocked");
             NativeCpu.Needed n = NativeCpu.needed(temp(), null, st);
-            check(n != null && n.need == NativeCpu.Need.UPDATE && n.reason.contains("newer than 1.3.0"), "old hash: needed UPDATE");
+            check(n != null && n.need == NativeCpu.Need.UPDATE && n.reason.equals(NativeCpu.NEEDED_UPDATE), "old hash: needed UPDATE");
             st = NativeCpu.state(c, hash, null, null).requireCatalog(cur, listed);
             check(st.ready() && st.blocker() == null && NativeCpu.outdated(st.info, cur), "accepted old hash: starts, the optional prompt is due");
             check(NativeCpu.state(c, hash, null, null).requireCatalog(null).ready(), "no bundled hash: nothing blocked");

@@ -12,8 +12,8 @@ import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Map;
 
-/** Native CPU: the game's code compiled ahead of time to ARM64 (libbbaot.so, made once from the player's own game files: on the phone
- *  by the app (AotBuildService runs the Rebuild Tool's libbbrecomp.so), or on a PC with the Rebuild Tool, TOOL_URL). It is the only way
+/** Native CPU: the game's code compiled ahead of time to ARM64 (libbbaot.so, made once from the player's own game files, on the phone
+ *  by the app: AotBuildService runs the Rebuild Tool's libbbrecomp.so). It is the only way
  *  this app runs the game: there is no translator or interpreter to fall back on, so the game cannot start without a library that
  *  matches the game and this app's ABI. The files live in bbport/aot/ (libbbaot.so and libbbaot.json); run-bionic.sh loads the library
  *  (or a BB_AOT from bionic-local.sh). This class reads and checks the files, imports a picked pair, and decides whether the rebuild
@@ -24,12 +24,6 @@ final class NativeCpu {
     /** The libbbaot.json layout and the library's ABI (bbr_abi_version, docs/RECOMP_ABI.md) this app and its runtime take. */
     static final int FORMAT = 1, ABI_VERSION = 2; // ABI 2: Rebuild Tool 1.2.0 (every library of tool 1.1.0 or older is stale)
     static final String KIND = "bb-recomp-aot", SO = "libbbaot.so", JSON = "libbbaot.json";
-    /** The Rebuild Tool (Windows/Linux): its README has the step-by-step guide. */
-    static final String TOOL_URL = "https://github.com/ducvd89/Bloodborne-android-rebuild-tool";
-    /** The links of the Native CPU page: the newest tool release to download, and its guide. */
-    static final String DOWNLOAD_URL = TOOL_URL + "/releases/latest", GUIDE_URL = TOOL_URL + "#how-to-use-it";
-    /** The Rebuild Tool the app ships (assets/recomp) and the ABI version it writes: what "built by a matching tool" means. */
-    static final String TOOL_VERSION_TEXT = "1.2.0";
     /** The rebuild dialog's title and the full-screen message's text (the reason leads, see {@link Needed}). */
     static final String NEEDED_TITLE = "Native code needed";
     static final String NEEDED_TEXT = "Bloodborne runs as native ARM64 code made from your own game files. It has to be built again for this phone: once, "
@@ -43,8 +37,7 @@ final class NativeCpu {
      *  changes the catalogs without needing that, list the hashes it may keep here (16 hex digits, e.g. "990d09c4cca6c306"): those players get
      *  the optional "Update now / Later" prompt instead of the block. */
     static final String[] ACCEPTED_CATALOGS = {};
-    static final String NEEDED_UPDATE = "This app update needs the game's native code to be rebuilt once before you can play. "
-        + "If you built it on a PC: rebuild on this phone, or use a Rebuild Tool release newer than 1.3.0.";
+    static final String NEEDED_UPDATE = "This app update needs the game's native code to be rebuilt once before you can play.";
 
     /** A reason shown to the player as it is. */
     static final class Problem extends Exception {
@@ -114,24 +107,24 @@ final class NativeCpu {
     static Info parse(String text) throws Problem {
         Object root;
         try { root = MiniJson.parse(text); }
-        catch (MiniJson.ParseException e) { throw new Problem("libbbaot.json is not readable (" + e.getMessage() + "). Copy it again from the PC."); }
+        catch (MiniJson.ParseException e) { throw new Problem("libbbaot.json is not readable (" + e.getMessage() + "). Rebuild the native code on this phone."); }
         if (!(root instanceof Map)) throw new Problem("libbbaot.json is not a bb-recomp description.");
         Map<?, ?> m = (Map<?, ?>) root;
         if (!KIND.equals(str(m, "kind"))) throw new Problem("That file is not a bb-recomp libbbaot.json.");
         long format = num(m, "format", -1);
-        if (format != FORMAT) throw new Problem("This libbbaot.json has format " + format + "; this app reads format " + FORMAT + ". Use the Rebuild Tool version that matches this app version (" + TOOL_URL + ").");
+        if (format != FORMAT) throw new Problem("This libbbaot.json has format " + format + "; this app reads format " + FORMAT + ". Rebuild the native code on this phone.");
         Info info = new Info();
         info.abiVersion = num(m, "abi_version", -1);
         if (info.abiVersion != ABI_VERSION)
             throw new Problem("This library was built for another app version (ABI version " + info.abiVersion + "; this app takes version " + ABI_VERSION
-                + "). It has to be built again: on the phone in the app, or with Rebuild Tool " + TOOL_VERSION_TEXT + " or newer (" + TOOL_URL + ").", Need.ABI);
+                + "). It has to be built again on this phone.", Need.ABI);
         info.gameId = str(m, "game_id"); info.gameVersion = str(m, "game_version"); info.gameTitle = str(m, "game_title");
         info.imageHash = str(m, "image_hash"); info.tool = str(m, "tool"); info.created = str(m, "created"); info.soSha256 = str(m, "so_sha256");
         info.catalogHash = str(m, "catalog_hash"); info.compilerVersion = str(m, "compiler_version"); // null: made by a tool before delta rebuilds
         info.unitCount = num(m, "unit_count", 0); info.functionCount = num(m, "function_count", 0); info.soSize = num(m, "so_size", 0);
         info.abiFlags = num(m, "abi_flags", 0);
         if (info.imageHash == null || info.imageHash.length() != 16 || info.soSha256 == null || info.soSha256.length() != 64 || info.soSize <= 0 || info.unitCount <= 0)
-            throw new Problem("libbbaot.json is incomplete (image hash, size or unit count missing). Copy it again from the PC.");
+            throw new Problem("libbbaot.json is incomplete (image hash, size or unit count missing). Rebuild the native code on this phone.");
         return info;
     }
 
@@ -268,7 +261,7 @@ final class NativeCpu {
             int n;
             while ((n = in.read(buf)) > 0) sha.update(buf, 0, n);
             if (!hex(sha.digest()).equalsIgnoreCase(info.soSha256))
-                return "libbbaot.so does not match its libbbaot.json (checksum): the file is damaged. Copy or import it again from the PC.";
+                return "libbbaot.so does not match its libbbaot.json (checksum): the file is damaged. Rebuild it on this phone, or import it again.";
         } catch (Exception e) { return "libbbaot.so cannot be read: " + e.getMessage(); }
         try { SafeWrite.write(verifiedMarker(base), key + "\n"); } catch (IOException ignored) {}
         return null;
@@ -290,7 +283,7 @@ final class NativeCpu {
         if (n < 20 || h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F') return "libbbaot.so is not an ELF library.";
         if (h[4] != 2 || h[5] != 1) return "libbbaot.so is not a 64-bit little-endian library.";
         int type = (h[16] & 0xff) | (h[17] & 0xff) << 8, machine = (h[18] & 0xff) | (h[19] & 0xff) << 8;
-        if (machine != 183) return "libbbaot.so is not for ARM64 phones (machine " + machine + "): was it built with --target x86_64?";
+        if (machine != 183) return "libbbaot.so is not for ARM64 phones (machine " + machine + ").";
         if (type != 3) return "libbbaot.so is not a shared library.";
         return null;
     }
@@ -344,7 +337,7 @@ final class NativeCpu {
     /** What syncFromGame did. */
     static final class Sync { SyncKind kind = SyncKind.NONE; Info info; String problem; Need need = Need.OTHER; }
 
-    /** The game folder made by the rebuild tool (bb-recomp --pkgs) holds aot/libbbaot.so and aot/libbbaot.json. The runtime cannot load a
+    /** The game folder may hold aot/libbbaot.so and aot/libbbaot.json (the copy a build on the phone leaves there). The runtime cannot load a
      *  library from shared storage (noexec), so they are copied into bbport/aot/ here. Nothing is copied
      *  again while the installed pair is the folder's (same description, so same build and checksum, and the same size). A pair that fails
      *  the checks (ABI, game, checksum) is reported and leaves what is installed alone. Blocking: not for the UI thread. */

@@ -9,8 +9,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
-/** The Rebuild Tool's files the APK carries (assets/recomp/: bundle/, variants/ and VERSION, from the tool's Android package; the program
- *  itself is lib/arm64-v8a/libbbrecomp.so). The tool reads them as plain files, so they are copied out of the APK once into
+/** The Rebuild Tool's files the APK carries (assets/recomp/: bundle/ and VERSION from the tool's Android package, variants/ from
+ *  tools/recomp/variants; the program itself is lib/arm64-v8a/libbbrecomp.so). The tool reads them as plain files, so they are copied out of the APK once into
  *  files/bbport/recomp/<tool version>/ (again when the APK carries another build of the tool). */
 final class RecompAssets {
     private RecompAssets() {}
@@ -39,7 +39,7 @@ final class RecompAssets {
             return t.matches("[0-9A-Fa-f]+") ? t.toLowerCase(java.util.Locale.ROOT) : null;
         } catch (IOException e) { return null; }
     }
-    /** The optional shard manifest the APK carries (recomp/manifest/*.json, made on a PC), copied out next to bundle/: its path, or null. */
+    /** The optional shard manifest the APK carries (recomp/manifest/*.json, made with the APK), copied out next to bundle/: its path, or null. */
     static File manifest(File recompRoot) {
         File[] f = new File(recompRoot, "manifest").listFiles((d, n) -> n.endsWith(".json"));
         if (f == null || f.length == 0) return null;

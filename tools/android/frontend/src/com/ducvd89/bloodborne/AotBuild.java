@@ -45,7 +45,7 @@ final class AotBuild {
         c.addAll(Arrays.asList("--boot", boot, "--game-dir", gameDir, "--bundle-dir", bundleDir, "--variants", variantsDir,
             "--so", work + "/libbbaot.so", "--stats", work + "/compile.txt", "--jobs", String.valueOf(jobs),
             "--shards", String.valueOf(SHARDS), "-O1", "--no-nice", "--progress", "--resume"));
-        if (manifest != null) c.addAll(Arrays.asList("--manifest", manifest)); // optional: from the PC, the tool ignores one that does not fit
+        if (manifest != null) c.addAll(Arrays.asList("--manifest", manifest)); // optional: shipped in the APK, the tool ignores one that does not fit
         if (!keepWork) c.add("--clean-work"); // short of space: the old behaviour, the tool cleans after a success
         return c;
     }
@@ -278,12 +278,12 @@ final class AotBuild {
         p.ramNeededKb = (long) (ramNeededGb(1) * 1048576) ; // the least it can do with
         p.storageNeed = resuming ? STORAGE_NEED_RESUME : STORAGE_NEED;
         // One job needs 0.5 + 0.8 GB; a margin of 0.2 GB for the app itself.
-        if (!arm64) p.blocker = "This phone does not run arm64 code: the build program is arm64 only.";
+        if (!arm64) p.blocker = "This phone does not run arm64 code, so the game cannot run on it.";
         else if (memAvailableKb < (long) ((ramNeededGb(1) + 0.2) * 1048576))
             p.blocker = String.format(Locale.ROOT, "Not enough free memory: %.1f GB free, at least %.1f GB are needed. Close other apps.",
                 memAvailableKb / 1048576.0, ramNeededGb(1) + 0.2);
         else if (freeBytes < p.storageNeed)
-            p.blocker = String.format(Locale.ROOT, "Not enough free storage: %d MB free in the app's data, %d MB are needed.", freeBytes >> 20, p.storageNeed >> 20);
+            p.blocker = String.format(Locale.ROOT, "Not enough free storage: %d MB free in the app's data, %d MB are needed. Delete files or apps you do not need.", freeBytes >> 20, p.storageNeed >> 20);
         else p.ramNeededKb = (long) (ramNeededGb(p.jobs) * 1048576);
         return p;
     }

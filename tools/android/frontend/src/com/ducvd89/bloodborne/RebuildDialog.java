@@ -24,8 +24,8 @@ import android.widget.TextView;
 import java.io.File;
 import java.util.Locale;
 
-/** "Native code needed": the dialog that gets the game's native code onto the phone, in four steps. 1: why it is needed and the choices (build
- *  on the phone, build on a PC, quit); 2: the two confirmations before a build (heat, charger); 3: the build's progress (AotBuildService runs it,
+/** "Native code needed": the dialog that gets the game's native code onto the phone, in four steps. 1: why it is needed and the choices (build,
+ *  quit; when the phone cannot build now: what to do, try again, quit); 2: the two confirmations before a build (heat, charger); 3: the build's progress (AotBuildService runs it,
  *  the dialog only shows its state and can be closed while it goes on); 4: done. A failed build shows its message with Retry and the problem
  *  report. It is due when the game starts without native code that fits (NativeCpu.needed) and from Menu > Native CPU > Rebuild on this
  *  phone. Every control takes the gamepad (D-pad, A, B) and touch. */
@@ -36,12 +36,10 @@ final class RebuildDialog {
     interface Host {
         File base();                          // files/bbport
         File gameDir();                       // the game folder the app uses, or null
-        void openToolPage(String url);        // the phone's default browser (a plain link when that fails)
         void toast(String text);
         boolean gameRunning();
         void stopGame(Runnable after);        // stops the running game (off the UI thread), then runs `after` on the UI thread
         void startGame();                     // the native code is in: start (or restart) the game
-        void recheck();                       // the same check as at the game's start (the folder's aot/ is imported when it fits)
         void quit();                          // closes the app
         void report();                        // the problem report dialog
         void closed();                        // the dialog went away (the activity returns to immersive mode)
@@ -58,8 +56,7 @@ final class RebuildDialog {
     private AotBuild.Plan plan;
     private boolean full, update, quickKept; // full: delete the kept files at the start; update: opened from the update prompt; quickKept: a finished build's files are there
     private int resumePercent = -1;            // an unfinished work folder of this tool and game: how far it is (-1: none)
-    private boolean pcOpened, understood, noCharger, checkedAgain;
-    private String recheckNote;
+    private boolean understood, noCharger;
     private volatile boolean closed = true;
     private int generation;
     // step 2 (live charger line) and step 3 (updated in place)
@@ -84,11 +81,11 @@ final class RebuildDialog {
     // ---------------------------------------------------------------- showing
 
     /** The game cannot start without native code that fits: step 1 with the reason (while a build runs: its progress). Shown again in place
-     *  when it is up already (the reason is refreshed: "Check again"). */
+     *  when it is up already (the reason is refreshed). */
     void show(NativeCpu.Needed why) {
         needed = why; full = false; update = false;
         if (showing()) {
-            if (step == Step.CHOOSE) { checkedAgain = pcOpened; recheckNote = pcOpened ? "Checked again: " + why.reason : null; render(); }
+            if (step == Step.CHOOSE) render();
             return;
         }
         open();
@@ -120,7 +117,7 @@ final class RebuildDialog {
     }
 
     private void open() {
-        closed = false; step = Step.CHECKING; pcOpened = understood = noCharger = checkedAgain = false; recheckNote = null; plan = null; resumePercent = -1; quickKept = false;
+        closed = false; step = Step.CHECKING; understood = noCharger = false; plan = null; resumePercent = -1; quickKept = false;
         box = new LinearLayout(activity); box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(4), dp(24), dp(8));
         ScrollView scroll = new ScrollView(activity); scroll.addView(box);
@@ -144,7 +141,7 @@ final class RebuildDialog {
         dialog.show();
     }
 
-    /** The native code fits now ("Check again" found it): the dialog has nothing more to ask. */
+    /** The native code fits now (the game started with it): the dialog has nothing more to ask. */
     void dismissWhenReady() {
         if (showing() && (step == Step.CHOOSE || step == Step.CHECKING)) dialog.dismiss();
     }
@@ -185,7 +182,7 @@ final class RebuildDialog {
             final boolean quick = finished;
             AotBuild.Plan p = AotBuild.plan(arm64, AotBuild.memAvailableKb(new File("/proc/meminfo")), activity.getFilesDir().getUsableSpace(),
                 AotBuild.maxFreqs(new File("/sys/devices/system/cpu")), shards > 0);
-            if (toolVersion == null) p.blocker = "This APK has no build program.";
+            if (toolVersion == null) p.blocker = "This APK has no build program. Install the app again from its releases page.";
             final int pct = shards > 0 && !quick ? Math.max(1, AotBuild.percentDone(shards)) : -1; // -1 also for a finished build's files: a quick update, not a continued build
             main.post(() -> {
                 if (closed || gen != generation) return;
@@ -268,18 +265,13 @@ final class RebuildDialog {
             + String.format(Locale.ROOT, "%.1f", plan.storageNeed / 1073741824.0) + " GB of free storage";
         View build = row(title, sub, subColor, ok, () -> { step = Step.CONFIRM; understood = noCharger = false; startBattery(); render(); });
         if (ok) first = build;
-        View pc = row("Build on a PC", "Opens the Rebuild Tool's page in your browser. It makes an aot folder that you copy into the game folder.", DIM, true, () -> {
-            pcOpened = true; recheckNote = null; host.openToolPage(NativeCpu.TOOL_URL); render();
-        });
-        if (first == null) first = pc;
-        if (pcOpened) {
-            box.addView(line("When the aot folder from the PC is in the game folder, choose Check again. You can also import libbbaot.so and libbbaot.json from Menu > Native CPU.", 13, TEXT, false));
-            if (recheckNote != null) box.addView(line(recheckNote, 13, WARN, false));
-            box.addView(button("Check again", true, () -> host.recheck()));
+        if (plan != null && !ok) {
+            box.addView(line("The build cannot start now: see the reason above. If it is memory or storage, free some on this phone, then choose Try again.", 13, TEXT, false));
+            first = button("Try again", true, () -> loadPlan(false));
         }
-        if (needed != null) row("Quit", "Closes the app.", DIM, true, host::quit);
-        else row("Close", null, DIM, true, () -> dialog.dismiss());
-        return first;
+        View last = needed != null ? row("Quit", "Closes the app.", DIM, true, host::quit)
+            : row("Close", null, DIM, true, () -> dialog.dismiss());
+        return first != null ? first : last;
     }
 
     // step 2

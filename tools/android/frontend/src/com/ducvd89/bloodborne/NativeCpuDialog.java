@@ -11,8 +11,6 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
-import android.text.method.LinkMovementMethod;
-import android.text.util.Linkify;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
@@ -28,10 +26,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Menu -> Native CPU: the status and import page of the game's native code, built from the player's own game: on the phone (Rebuild on this
- *  phone: RebuildDialog) or on a PC with the Rebuild Tool (NativeCpu.TOOL_URL) and imported here as libbbaot.so + libbbaot.json (NativeCpu).
+/** Menu -> Native CPU: the status and import page of the game's native code, built on the phone from the player's own game
+ *  (Rebuild on this phone: RebuildDialog); a ready libbbaot.so + libbbaot.json pair can also be imported here (NativeCpu).
  *  The game cannot run without it, so there is no switch: the page shows what is installed and whether it fits this game, imports a picked
- *  pair (the files are checked: ABI version, game, checksum), removes it, rebuilds it, and leads to the tool and to the game folder choice.
+ *  pair (the files are checked: ABI version, game, checksum), removes it, rebuilds it, and leads to the game folder choice.
  *  It cannot be downloaded: it is derived from the player's own game. Rows take the gamepad (D-pad, A, B) and touch. */
 final class NativeCpuDialog {
     static final int REQUEST_FILES = 11;
@@ -47,7 +45,6 @@ final class NativeCpuDialog {
         boolean gameRunning();
         void chooseGameFolder();                      // the activity's own folder choice (it imports the folder's aot/ by itself)
         void rebuildOnPhone(boolean full);            // the rebuild dialog, from its confirmations (full: the kept build files are deleted first)
-        void openUrl(String url);
         void changed();                               // the installed library changed (imported, removed): the activity checks again
         void closed();                                // the dialog went away (the activity returns to immersive mode)
     }
@@ -160,7 +157,7 @@ final class NativeCpuDialog {
         if (box == null) return;
         box.removeAllViews();
         box.addView(line("Bloodborne runs as native ARM64 code that is built from your own game files. It cannot be downloaded. Build it on this phone "
-            + "(a few minutes, the phone gets hot), or on a PC with the Rebuild Tool and copy its aot folder into the game folder.", 13, TEXT, false));
+            + "(a few minutes, the phone gets hot).", 13, TEXT, false));
         Button rebuildButton = new Button(activity); rebuildButton.setText("Rebuild on this phone"); rebuildButton.setAllCaps(false);
         rebuildButton.setEnabled(!busy);
         rebuildButton.setOnClickListener(v -> { if (!busy) { dialog.dismiss(); host.rebuildOnPhone(false); } });
@@ -184,8 +181,6 @@ final class NativeCpuDialog {
             }).show());
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, -2); dlp.topMargin = dp(4);
         box.addView(filesButton, dlp);
-        box.addView(linkButton("Rebuild Tool for PC", NativeCpu.DOWNLOAD_URL, 4));
-        box.addView(linkButton("How to use it", NativeCpu.GUIDE_URL, 4));
 
         TextView heading = line("STATUS", 11, GOLD, true); heading.setLetterSpacing(0.15f); heading.setPadding(0, dp(14), 0, dp(2));
         box.addView(heading);
@@ -196,7 +191,7 @@ final class NativeCpuDialog {
         }
         if (!s.installed) {
             box.addView(line("Not installed: the game cannot start", 16, WARN, true));
-            box.addView(line("Rebuild it on this phone, choose a game folder that has an aot folder, or import libbbaot.so and libbbaot.json from a PC.", 13, DIM, false));
+            box.addView(line("Rebuild it on this phone, choose a game folder that has an aot folder, or import libbbaot.so and libbbaot.json.", 13, DIM, false));
         } else if (s.problem != null || s.info == null) {
             box.addView(line("Installed, but it cannot be used", 16, WARN, true));
             box.addView(line(s.problem, 13, WARN, false));
@@ -226,21 +221,13 @@ final class NativeCpuDialog {
         if (s.installed) {
             removeButton = new Button(activity); removeButton.setText("Remove it"); removeButton.setAllCaps(false);
             removeButton.setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle("Remove the native CPU?")
-                .setMessage("Deletes libbbaot.so and libbbaot.json from the app. The game cannot start without them: you can import them again, or choose the tool's game folder.")
+                .setMessage("Deletes libbbaot.so and libbbaot.json from the app. The game cannot start without them: you can rebuild them on this phone or import them again.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Remove", (d, w) -> {
                     NativeCpu.remove(host.base()); restartNote = host.gameRunning(); host.toast("Native CPU removed"); refresh(); host.changed();
                 }).show());
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.topMargin = dp(12);
             box.addView(removeButton, lp);
         }
-    }
-
-    private Button linkButton(String label, String url, int topDp) {
-        Button b = new Button(activity); b.setText(label); b.setAllCaps(false);
-        b.setOnClickListener(v -> host.openUrl(url));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.topMargin = dp(topDp);
-        b.setLayoutParams(lp);
-        return b;
     }
 
     private void setButtons(boolean on) {
@@ -273,7 +260,7 @@ final class NativeCpuDialog {
         else if (data.getData() != null) picked.add(data.getData());
         for (Uri u : picked) {
             String kind = kindOf(u);
-            if (kind == null) { show("That is neither libbbaot.so nor libbbaot.json.", "Choose the two files bb-recomp wrote: libbbaot.so and libbbaot.json."); return; }
+            if (kind == null) { show("That is neither libbbaot.so nor libbbaot.json.", "Choose the two files of a build: libbbaot.so and libbbaot.json."); return; }
             if (kind.equals("so")) { if (pendingSo != null && !pendingSo.equals(u)) { show("Two libraries were chosen.", "Choose one libbbaot.so and its libbbaot.json."); return; } pendingSo = u; }
             else { if (pendingJson != null && !pendingJson.equals(u)) { show("Two description files were chosen.", "Choose one libbbaot.so and its libbbaot.json."); return; } pendingJson = u; }
         }
