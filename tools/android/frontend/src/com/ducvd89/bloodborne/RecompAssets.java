@@ -59,7 +59,9 @@ final class RecompAssets {
         if (version == null) throw new IOException("This APK has no Rebuild Tool files (assets/recomp).");
         File root = new File(new File(base, "recomp"), version), marker = new File(root, ".installed");
         AssetManager am = c.getAssets();
-        if (marker.isFile() && text.equals(SafeWrite.readText(marker)) && complete(am, root)) return root;
+        // The catalog hash too: a package with other catalogs may have the same VERSION and file sizes, and a build from the old ones would
+        // stay blocked (NativeCpu.ACCEPTED_CATALOGS).
+        if (marker.isFile() && text.equals(SafeWrite.readText(marker)) && complete(am, root) && sameCatalog(c, root)) return root;
         FsUtil.deleteTree(root);
         for (String dir : new String[]{"bundle", "variants"}) {
             String[] names = am.list(ASSET + "/" + dir);
@@ -76,6 +78,15 @@ final class RecompAssets {
         }
         SafeWrite.write(marker, text);
         return root;
+    }
+
+    private static boolean sameCatalog(Context c, File root) {
+        String bundled = catalogHash(c);
+        if (bundled == null) return true;
+        try {
+            String copied = SafeWrite.readText(new File(root, "variants/CATALOG_HASH"));
+            return copied != null && copied.trim().equalsIgnoreCase(bundled);
+        } catch (IOException e) { return false; }
     }
 
     private static boolean complete(AssetManager am, File root) {

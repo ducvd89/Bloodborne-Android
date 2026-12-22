@@ -86,14 +86,16 @@ final class NativeCpuDialog {
     /** The state for the drawer row and the activity (cached image hash only: cheap). */
     NativeCpu.State quickState() {
         String[] id = gameIdentity();
-        return NativeCpu.state(host.base(), NativeCpu.deviceImageHash(host.base(), false), id[0], id[1]);
+        return NativeCpu.state(host.base(), NativeCpu.deviceImageHash(host.base(), false), id[0], id[1])
+            .requireCatalog(RecompAssets.catalogHash(activity));
     }
 
     /** The state the game's start is decided by: the image hash computed when it is not cached yet, and the library's checksum checked. Blocking
      *  (about a second on a phone, once per file): not for the UI thread. */
     NativeCpu.State startState() {
         String[] id = gameIdentity();
-        NativeCpu.State s = NativeCpu.state(host.base(), NativeCpu.deviceImageHash(host.base(), true), id[0], id[1]);
+        NativeCpu.State s = NativeCpu.state(host.base(), NativeCpu.deviceImageHash(host.base(), true), id[0], id[1])
+            .requireCatalog(RecompAssets.catalogHash(activity));
         if (s.installed && s.info != null && s.problem == null && !s.manualOverride) {
             String bad = NativeCpu.checksumProblem(host.base(), s.info);
             if (bad != null) s.problem = bad;
@@ -144,9 +146,9 @@ final class NativeCpuDialog {
         final String[] id = gameIdentity();
         Thread t = new Thread(() -> {
             String hash = NativeCpu.deviceImageHash(host.base(), true);
-            NativeCpu.State s = NativeCpu.state(host.base(), hash, id[0], id[1]);
+            NativeCpu.State s = NativeCpu.state(host.base(), hash, id[0], id[1]).requireCatalog(RecompAssets.catalogHash(activity));
             boolean upd = s.installed && s.info != null && s.problem == null && !s.manualOverride && s.match != NativeCpu.Match.MISMATCH
-                && NativeCpu.outdated(s.info, RecompAssets.catalogHash(activity));
+                && !s.catalogOld && NativeCpu.outdated(s.info, RecompAssets.catalogHash(activity));
             boolean quick = AotBuild.keptShards(host.base()) > 0;
             long bytes = AotBuild.treeSize(AotBuild.workRoot(host.base()));
             main.post(() -> { if (!closed) { updateAvailable = upd; quickUpdate = quick; buildFilesBytes = bytes; render(s); } });
@@ -165,8 +167,8 @@ final class NativeCpuDialog {
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2); rlp.topMargin = dp(8);
         box.addView(rebuildButton, rlp);
         if (s != null && updateAvailable) {
-            box.addView(line("Native code update available: new fixes need a " + (quickUpdate ? "quick rebuild (about a minute, it reuses the last build's files)."
-                : "rebuild. There are no kept build files yet, so this one is a full rebuild; later updates are quick."), 13, WARN, false));
+            box.addView(line("Native code update available: new fixes need a " + (quickUpdate ? "quick rebuild (it reuses the last build's files and is usually shorter than the first one)."
+                : "rebuild. There are no kept build files yet, so this one is a full rebuild; later updates are usually shorter."), 13, WARN, false));
         }
         Button fullButton = new Button(activity); fullButton.setText("Full rebuild"); fullButton.setAllCaps(false); fullButton.setEnabled(!busy);
         fullButton.setOnClickListener(v -> { if (!busy) { dialog.dismiss(); host.rebuildOnPhone(true); } });
@@ -175,7 +177,7 @@ final class NativeCpuDialog {
         Button filesButton = new Button(activity); filesButton.setText("Delete build files (" + NativeCpu.megabytes(buildFilesBytes) + ")"); filesButton.setAllCaps(false);
         filesButton.setEnabled(!busy && buildFilesBytes > 0 && !AotBuildService.active());
         filesButton.setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle("Delete the build files?")
-            .setMessage("Frees " + NativeCpu.megabytes(buildFilesBytes) + ". The game keeps working; the next rebuild has to be a full one (several minutes) instead of a quick update.")
+            .setMessage("Frees " + NativeCpu.megabytes(buildFilesBytes) + ". The installed native code stays; the next rebuild has to be a full one (several minutes) instead of a usually shorter update.")
             .setNegativeButton("Cancel", null).setPositiveButton("Delete", (d, w) -> {
                 if (AotBuildService.active()) return;
                 AotBuild.deleteWorkFiles(host.base()); host.toast("Build files deleted"); refresh();
@@ -204,11 +206,13 @@ final class NativeCpuDialog {
             int color;
             if (s.match == NativeCpu.Match.MISMATCH) { head = "Installed: not for this game"; color = WARN; }
             else if (s.manualOverride) { head = "Set by hand in bionic-local.sh"; color = WARN; }
+            else if (s.catalogOld) { head = "Installed, but this app update needs a rebuild"; color = WARN; }
             else { head = "Installed and ready"; color = GOOD; }
             box.addView(line(head, 16, color, true));
             if (s.match == NativeCpu.Match.MISMATCH) box.addView(line(s.matchNote, 13, WARN, false));
             else if (s.match == NativeCpu.Match.MATCH) box.addView(line("Matches this game (image " + i.imageHash + ").", 13, GOOD, false));
             else box.addView(line(s.matchNote, 13, DIM, false));
+            if (s.catalogOld && !s.manualOverride) box.addView(line(NativeCpu.NEEDED_UPDATE, 13, WARN, false));
             if (s.manualOverride) box.addView(line("bionic-local.sh sets BB_AOT: that library runs, not this one.", 13, WARN, false));
             String built = (i.gameTitle != null ? i.gameTitle + " · " : "") + (i.gameId != null ? i.gameId : "?")
                 + " version " + (i.gameVersion != null ? i.gameVersion : "?");

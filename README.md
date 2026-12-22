@@ -75,6 +75,7 @@ The same program runs without a window: `bb-recomp --pkgs <PKG folder> --out <fo
 
 - **After an app update that changes the ABI version.** 2.1.0 does (ABI 2): every library built by Rebuild Tool 1.1.0 or older is refused, and the app asks for a rebuild once. This also brings the Rebuild Tool 1.2.0 fix for the game stopping with `guest trap (0x800d0b, 0x287188a)`.
 - **After a fix in the tool** that the app tells you about the same way (a new ABI version).
+- **After an app update that changes the game hooks** (`catalog_hash` in `libbbaot.json`). The game does not start, online or offline, until the code is rebuilt once: **Native code needed**, then rebuild on the phone. With the build files of the last build kept it is usually much shorter than the first build. A library built on a PC needs a Rebuild Tool release newer than 1.3.0 (or rebuild on the phone). Saves are not touched. A later app version may only offer the rebuild (**Update now** / **Later**) instead.
 - **When the game changes:** another game build in the folder (the library has to be built from the **same game build**, the original 1.09 `eboot.bin`).
 - **When the library is damaged** (the checksum does not match) or its two files do not belong together.
 - If the game stops with *"native code is missing an entry"*, send `logs/aot-misses.log` (Menu → **Report a problem**): the tool can close the gap from that log (`--extra-entries`), and you rebuild once on a PC.
@@ -139,7 +140,7 @@ Swipe in from the left edge or press Back.
 
 ## About the native code
 
-- **Without a matching `libbbaot.so` the game does not start.** The app checks at every start: the installed library is used when it fits the game (game build, ABI version 2, checksum); else the `aot/` folder in the game folder is imported when it fits; else the **Native code needed** dialog opens (once per game folder; close it and a full-screen message with a **Rebuild native code** button stays). Menu → **Native CPU** shows what is installed and whether it fits.
+- **Without a matching `libbbaot.so` the game does not start.** The app checks at every start: the installed library is used when it fits the game (game build, ABI version 2, checksum, and hook catalogs that this app version accepts); else the `aot/` folder in the game folder is imported when it fits; else the **Native code needed** dialog opens (once per game folder; close it and a full-screen message with a **Rebuild native code** button stays). Menu → **Native CPU** shows what is installed and whether it fits.
 - **Installing PKGs on the phone** (**Install from PKG**) extracts the game; the native code comes next, from the dialog.
 - Details of the tool's phone build and its file formats: the [Rebuild Tool's documentation](https://github.com/ducvd89/Bloodborne-android-rebuild-tool/blob/main/docs/NATIVE_CPU.md).
 

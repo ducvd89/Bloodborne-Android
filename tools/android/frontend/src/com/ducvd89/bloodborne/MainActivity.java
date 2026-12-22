@@ -1481,7 +1481,7 @@ public final class MainActivity extends Activity {
         File aot=new File(gameDir,"aot");
         if (!new File(aot,NativeCpu.SO).isFile()) return null;
         main.post(() -> { if (!destroyed) { status.setText("Native CPU: checking the game folder's aot/…"); status.setVisibility(View.VISIBLE); } });
-        NativeCpu.Sync result=NativeCpu.syncFromGame(new File(BASE),new File(gameDir),id,version,(done,total) -> {
+        NativeCpu.Sync result=NativeCpu.syncFromGame(new File(BASE),new File(gameDir),id,version,RecompAssets.catalogHash(this),(done,total) -> {
             final String text="Native CPU: copying libbbaot.so… "+(done>>20)+" of "+(total>>20)+" MB";
             main.post(() -> { if (!destroyed) { status.setText(text); status.setVisibility(View.VISIBLE); } });
         });
@@ -1944,7 +1944,7 @@ public final class MainActivity extends Activity {
             final NativeCpu.Needed needed=NativeCpu.needed(folder==null ? null : new File(folder),synced,native_);
             main.post(() -> {
                 if (destroyed) return;
-                lastNeeded=needed!=null ? needed : new NativeCpu.Needed(NativeCpu.Need.OTHER,blocker);
+                lastNeeded=needed!=null ? needed : new NativeCpu.Needed(native_.need(),blocker);
                 status.setVisibility(View.GONE); nativeRequired.show(lastNeeded.reason); if (drawerOpen) refreshDrawer();
                 // The dialog leads the way out once per folder (and again when the player chooses "Check again"); closing it leaves the message
                 // above, which blocks the start and has the button for it.
@@ -1953,7 +1953,7 @@ public final class MainActivity extends Activity {
             return;
         }
         warnDevice();
-        // A library that works but was built with older catalogs: a non-blocking offer, once per run, not again after "Later" for the same catalogs.
+        // A library with older catalogs that this app still accepts (NativeCpu.ACCEPTED_CATALOGS; others were blocked above): a non-blocking offer, once per run, not again after "Later" for the same catalogs.
         final String bundledCatalog=RecompAssets.catalogHash(this);
         final boolean offerUpdate=!nativeUpdateOffered && !native_.manualOverride && native_.info!=null && NativeCpu.outdated(native_.info.catalogHash,bundledCatalog)
             && !bundledCatalog.equals(getSharedPreferences("bloodborne",MODE_PRIVATE).getString(RebuildDialog.LATER_KEY,null));

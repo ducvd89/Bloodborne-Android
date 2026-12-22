@@ -286,6 +286,61 @@ public final class NativeCpuTest {
             check(NativeCpu.copyToGame(null, null, null) != null, "no folder: reported");
         }
 
+        // the catalog rule: a library from older catalogs blocks the start
+        {
+            String cur = "990d09c4cca6c306", old = "d89a4f6f562b9b56";
+            String[] none = {}, listed = {old};
+            String curJson = goodJson.replace("\n}\n", ",\n  \"catalog_hash\": \"" + cur + "\"\n}\n");
+            String oldJson = curJson.replace(cur, old);
+            check(NativeCpu.ACCEPTED_CATALOGS.length == 0, "this version accepts no older catalogs");
+            File c = temp(); bootFile(c, image);
+            check(tryInstall(c, curJson, good, null, null) == null, "current pair installed");
+            NativeCpu.State st = NativeCpu.state(c, hash, null, null).requireCatalog(cur);
+            check(st.ready() && st.need() == NativeCpu.Need.NONE && st.blocker() == null, "equal hash: start");
+            check(NativeCpu.state(c, hash, null, null).requireCatalog(cur.toUpperCase(Locale.ROOT)).ready(), "case does not matter");
+
+            tryInstall(c, oldJson, good, null, null);
+            st = NativeCpu.state(c, hash, null, null).requireCatalog(cur);
+            check(!st.ready() && st.need() == NativeCpu.Need.UPDATE && NativeCpu.NEEDED_UPDATE.equals(st.blocker())
+                && "App updated: rebuild required".equals(NativeCpu.summary(st)), "old hash: blocked");
+            NativeCpu.Needed n = NativeCpu.needed(temp(), null, st);
+            check(n != null && n.need == NativeCpu.Need.UPDATE && n.reason.contains("newer than 1.3.0"), "old hash: needed UPDATE");
+            st = NativeCpu.state(c, hash, null, null).requireCatalog(cur, listed);
+            check(st.ready() && st.blocker() == null && NativeCpu.outdated(st.info, cur), "accepted old hash: starts, the optional prompt is due");
+            check(NativeCpu.state(c, hash, null, null).requireCatalog(null).ready(), "no bundled hash: nothing blocked");
+
+            tryInstall(c, goodJson, good, null, null); // no catalog_hash at all
+            check(NativeCpu.state(c, hash, null, null).requireCatalog(cur, listed).need() == NativeCpu.Need.UPDATE, "null hash counts as old");
+            check(NativeCpu.state(c, hash, null, null).requireCatalog(null).ready(), "null hash, no bundled hash: start");
+            Files.write(new File(c, "bionic-local.sh").toPath(), "export BB_AOT=/x/libbbaot.so\n".getBytes(StandardCharsets.UTF_8));
+            st = NativeCpu.state(c, hash, null, null).requireCatalog(cur);
+            check(st.ready() && st.need() == NativeCpu.Need.NONE && NativeCpu.needed(temp(), null, st) == null, "manual override: not blocked");
+
+            // the game folder's aot/ with an old pair
+            File ph = temp(), gd = temp(), ad = new File(gd, "aot"); bootFile(ph, image); ad.mkdirs();
+            Files.write(new File(ad, "libbbaot.so").toPath(), good);
+            Files.write(new File(ad, "libbbaot.json").toPath(), oldJson.getBytes(StandardCharsets.UTF_8));
+            NativeCpu.Sync r = NativeCpu.syncFromGame(ph, gd, null, null, cur, null);
+            NativeCpu.State after = NativeCpu.state(ph, hash, null, null).requireCatalog(cur);
+            check(r.kind == NativeCpu.SyncKind.IMPORTED && NativeCpu.needed(gd, r, after).need == NativeCpu.Need.UPDATE, "old pair, nothing installed: imported, blocked");
+            tryInstall(ph, curJson, good, null, null); // the rebuild installed, the copy into the game folder failed
+            r = NativeCpu.syncFromGame(ph, gd, null, null, cur, null);
+            check(r.kind == NativeCpu.SyncKind.KEPT && NativeCpu.state(ph, hash, null, null).requireCatalog(cur).ready(), "old folder pair does not replace the rebuilt library");
+            r = NativeCpu.syncFromGame(ph, gd, null, null, cur, listed, null);
+            check(r.kind == NativeCpu.SyncKind.KEPT, "nor does an accepted older one");
+            check(NativeCpu.copyToGame(gd, NativeCpu.so(ph), NativeCpu.json(ph)) == null
+                && NativeCpu.syncFromGame(ph, gd, null, null, cur, null).kind == NativeCpu.SyncKind.UNCHANGED, "copy succeeded: unchanged");
+            tryInstall(ph, oldJson, good, null, null);
+            r = NativeCpu.syncFromGame(ph, gd, null, null, cur, null);
+            check(r.kind == NativeCpu.SyncKind.IMPORTED && NativeCpu.state(ph, hash, null, null).requireCatalog(cur).ready(), "a current folder pair replaces an old library");
+            // an installed old library keeps its reason when the folder's pair is refused
+            tryInstall(ph, oldJson, good, null, null);
+            Files.write(new File(ad, "libbbaot.json").toPath(), json("CUSA00207", "01.09", hash, good, 1, 1).getBytes(StandardCharsets.UTF_8));
+            r = NativeCpu.syncFromGame(ph, gd, null, null, cur, null);
+            check(r.kind == NativeCpu.SyncKind.FAILED
+                && NativeCpu.needed(gd, r, NativeCpu.state(ph, hash, null, null).requireCatalog(cur)).need == NativeCpu.Need.UPDATE, "old library, refused folder pair: UPDATE");
+        }
+
         System.out.println(checks + " checks, " + failed + " failed");
         if (failed != 0) System.exit(1);
     }

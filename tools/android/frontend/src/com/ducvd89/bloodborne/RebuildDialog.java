@@ -250,14 +250,20 @@ final class RebuildDialog {
     // step 1
     private View renderChoose() {
         if (needed != null) box.addView(line(needed.reason, 14, WARN, true));
-        box.addView(line("The game's code has to be rebuilt for this phone, once. Your saves are not touched.", 14, TEXT, false));
+        if (needed != null && needed.need == NativeCpu.Need.UPDATE) {
+            String kind = plan == null ? "" : resumePercent >= 0 ? "A build was not finished: it goes on from the finished parts. "
+                : quickKept ? "The files of the last build are kept, so this is a quick rebuild, usually shorter than the first one. "
+                : "There are no kept build files, so this is a full rebuild of several minutes. ";
+            box.addView(line(kind + "The phone gets hot while it builds: keep it charging. Your saves are not touched.", 14, TEXT, false));
+        } else box.addView(line("The game's code has to be rebuilt for this phone, once. Your saves are not touched.", 14, TEXT, false));
         View first = null;
         String sub; int subColor = DIM; boolean ok = plan != null && plan.blocker == null;
         String title = resumePercent >= 0 ? "Continue the build (" + resumePercent + " % done)" : quickKept ? "Quick rebuild on this phone" : "Build on this phone";
         if (plan == null) sub = "";
         else if (!ok) { sub = plan.blocker; subColor = WARN; }
         else sub = (resumePercent >= 0 ? "The finished parts are kept. " : quickKept ? "Reuses the files of the last build: only what changed is built again. " : "")
-            + (quickKept ? "about a minute" : AotBuild.about(plan.etaSeconds * (resumePercent >= 0 ? 1 - resumePercent / 100.0 : 1))) + " with the charger · needs about "
+            + (quickKept ? "usually shorter than a full build" : AotBuild.about(plan.etaSeconds * (resumePercent >= 0 ? 1 - resumePercent / 100.0 : 1)))
+            + " with the charger · needs about "
             + String.format(Locale.ROOT, "%.0f", Math.ceil(AotBuild.ramNeededGb(plan.jobs))) + " GB of free memory and "
             + String.format(Locale.ROOT, "%.1f", plan.storageNeed / 1073741824.0) + " GB of free storage";
         View build = row(title, sub, subColor, ok, () -> { step = Step.CONFIRM; understood = noCharger = false; startBattery(); render(); });
@@ -280,11 +286,11 @@ final class RebuildDialog {
     private View renderConfirm() {
         TextView title = line("Before you build", 18, GOLD, true);
         box.addView(title);
-        box.addView(line(quickKept ? "The update reuses the files of the last build, so it takes only a few minutes at most. The phone runs its fast cores at full "
-            + "speed and gets warm meanwhile."
+        box.addView(line(quickKept ? "This reuses the files of the last build, so it is usually shorter than a full build. The phone runs its fast cores at full "
+            + "speed and gets hot meanwhile: keep it charging."
             : "For several minutes the phone runs its fast cores at full speed and gets hot: the CPU reaches about 95 °C. Take it out of a case and "
             + "do not hold it on your lap."
-            + (update ? " There are no kept build files yet, so this is a full rebuild, once: later updates are quick." : ""), 14, WARN, false));
+            + (update ? " There are no kept build files yet, so this is a full rebuild, once: later updates are usually shorter." : ""), 14, WARN, false));
         chargerLine = line("", 14, TEXT, false); box.addView(chargerLine);
         if (host.gameRunning()) box.addView(line("The game is running: it is closed when the build starts.", 13, WARN, false));
         box.addView(line("You can switch to other apps while it builds, but do not close Bloodborne from the recent apps. If the build stops, it goes on "
@@ -392,14 +398,14 @@ final class RebuildDialog {
 
     // ---------------------------------------------------------------- the update prompt
 
-    /** A library that works but was built with older catalogs: not blocking. "Later" is remembered per catalog hash (the prompt comes back when the
+    /** A library with older catalogs that the app still accepts (NativeCpu.ACCEPTED_CATALOGS): not blocking. "Later" is remembered per catalog hash (the prompt comes back when the
      *  app ships newer catalogs). `quick`: kept build files from a finished build exist. */
     static final String LATER_KEY = "native_update_later";
     void offerUpdate(String catalogHash, boolean quick) {
         if (showing()) return;
-        String msg = "New fixes need a quick rebuild of the native code. "
-            + (quick ? "It reuses the files of the last build and takes about a minute."
-                     : "This time it is a full rebuild (several minutes, the phone gets hot), once: later updates are quick.")
+        String msg = "New fixes need a rebuild of the native code. "
+            + (quick ? "It reuses the files of the last build and is usually shorter than the first one."
+                     : "This time it is a full rebuild (several minutes, the phone gets hot), once: later updates are usually shorter.")
             + " Until then the game runs as before, without the new fixes. Your saves are not touched.";
         Runnable later = () -> activity.getSharedPreferences("bloodborne", Context.MODE_PRIVATE).edit().putString(LATER_KEY, catalogHash).apply();
         AlertDialog d = new AlertDialog.Builder(activity).setTitle("Native code update available").setMessage(msg)

@@ -140,9 +140,11 @@ final class LogReport {
         line(s,"GPU driver",f.driverLine);
         line(s,"Game folder",f.gameFolder==null ? "not chosen" : f.gameFolder+(f.ebootFound ? " (eboot.bin found)" : " (no eboot.bin)"));
         try { // the installed native code: the app's ABI and the library's tool, ABI and time (the file names no folder)
-            NativeCpu.State st=NativeCpu.state(base,NativeCpu.deviceImageHash(base,false),null,null);
+            String catalog=RecompAssets.catalogHash(a);
+            NativeCpu.State st=NativeCpu.state(base,NativeCpu.deviceImageHash(base,false),null,null).requireCatalog(catalog);
             line(s,"Native code","app ABI "+NativeCpu.ABI_VERSION+"; "+(st.info!=null ? st.info.tool+", ABI "+st.info.abiVersion+", made "+st.info.created
-                : st.installed ? "installed but unusable ("+st.problem+")" : "not installed"));
+                : st.installed ? "installed but unusable ("+st.problem+")" : "not installed")
+                +(st.info!=null ? ", catalog "+st.info.catalogHash+" (app "+catalog+")"+(st.catalogOld ? ", rebuild required" : "") : ""));
         } catch (Exception e) { line(s,"Native code","unknown"); }
         line(s,"Mods",f.modsLine);
         line(s,"Lossless.dll",f.losslessDll ? "present" : "not present");
