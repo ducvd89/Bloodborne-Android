@@ -7,7 +7,7 @@
 #   arm64/build.sh x86_64    the same sources as a static x86-64 executable, for the PC baseline, out/x86-bundled/bb-recomp
 # The android and aarch64 builds have no X86 code generator (BB_RECOMP_NO_X86: only --target aarch64 works); the x86_64 one keeps both. No window (no SDL/ImGui), no AppImage. Runs at nice 19 with at most BB_JOBS (default 12) jobs.
 # Needs the x86-64 LLVM 23.1.3 tarball (its llvm-tblgen builds the cross LLVM), zlib/zstd and the prepared FEX tree of a normal checkout (fetch-deps.sh, fetch-fex.sh):
-# BB_X86_DEPS (default ../Bloodborne-android-rebuild-tool/.local-deps) and BB_FEX_TREE (default ../Bloodborne-android-rebuild-tool/out/recomp-fex) are only read,
+# BB_X86_DEPS (default .local-deps) and BB_FEX_TREE (default out/recomp-fex) are only read,
 # except that the android mode builds its own LLVM + LLD 23.1.3 (llvm/build-android), zlib and zstd (deps/prefix-android) there, with the LLVM sources and the NDK r29
 # (BB_NDK) it finds there: the first run takes about 4 minutes on 22 cores (LLVM + LLD is most of it), later runs only the bb-recomp build. The android build is made with
 # -ffp-contract=off (the x86-64 builds have no FMA, so the floating point inside LLVM must not fuse either, or the .so would differ) and API level BB_ANDROID_API (30).
@@ -20,8 +20,8 @@ J=${BB_JOBS:-12}
 earlyarg=()
 LLVM_VER=${BB_LLVM_VERSION:-23.1.3}
 LLVM_REV=${BB_LLVM_REVISION:-0d261d1ca552c95a8f007e061c787ac7132fbcbc}   # llvmorg-$LLVM_VER, as the official tarballs' LLD names it
-x86deps=${BB_X86_DEPS:-$root/../Bloodborne-android-rebuild-tool/.local-deps}
-fextree=${BB_FEX_TREE:-$root/../Bloodborne-android-rebuild-tool/out/recomp-fex}
+x86deps=${BB_X86_DEPS:-$root/.local-deps}
+fextree=${BB_FEX_TREE:-$root/out/recomp-fex}
 deps=$root/.local-deps
 run() { nice -n 19 "$@"; }
 x86llvm=$x86deps/llvm/x/LLVM-$LLVM_VER-Linux-X64

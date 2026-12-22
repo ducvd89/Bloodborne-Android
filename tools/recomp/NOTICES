@@ -4,7 +4,7 @@ Bloodborne Android Rebuild Tool: third-party notices
 
 The tool is free software, (c) ducvd89, GPL-3.0-or-later (the file LICENSE next to this one) with the additional terms of ADDITIONAL_TERMS.md
 (attribution, marked modifications, no use of the name or trademarks). If you paid for it, you were scammed.
-Source: https://github.com/ducvd89/Bloodborne-android-rebuild-tool
+Source: tools/recomp in https://github.com/ducvd89/Bloodborne-Android
 
 It contains, or is built from, the following. Each part keeps its own license. No game code, game data or console firmware is part of the tool or
 of this repository.

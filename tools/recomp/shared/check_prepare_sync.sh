@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # shared/prepare and the Android app repository's tools/android/prepare are the same code (shared/prepare/SYNC.md). Compares them, ignoring the
-# "SPDX-License-Identifier" header lines. usage: shared/check_prepare_sync.sh <Bloodborne-Android checkout>
+# "SPDX-License-Identifier" header lines. usage: shared/check_prepare_sync.sh [<Bloodborne-Android checkout>]
+# (default: the repository this tool is in).
 # Exit: 0 the same, 1 they differ, 2 the app checkout was not found.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
-app=${1:-../Bloodborne-Android}
+app=${1:-../..}
 other=$app/tools/android/prepare
 if [[ ! -d $other ]]; then echo "check_prepare_sync: $other not found (give the app repository's path)" >&2; exit 2; fi
 fail=0

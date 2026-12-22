@@ -1,6 +1,6 @@
 # bb-recomp: how recompiled code runs (ABI, 2026-10-24)
 
-Shared design for the LLVM lowering (the Rebuild Tool, the `tools/recomp` submodule: https://github.com/ducvd89/Bloodborne-android-rebuild-tool) and the runtime backend
+Shared design for the LLVM lowering (the Rebuild Tool, `tools/recomp`) and the runtime backend
 (cpu/guest_cpu_aot.cpp). See STATIC_RECOMPILE_PLAN.md for the plan. The tool repository keeps a copy of this file; this one describes the runtime and wins where they differ.
 
 > **Since phase 7 (2.0.0) there is no fallback CPU.** Where this document says a unit, a function or a hook "runs on the fallback", "falls back" or "is dirty", read: the

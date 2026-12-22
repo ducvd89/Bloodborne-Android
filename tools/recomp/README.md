@@ -1,6 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Bloodborne Android Rebuild Tool
 
+> **This source is maintained here**, in `tools/recomp` of [Bloodborne-Android](https://github.com/ducvd89/Bloodborne-Android). The tool now goes only
+> with the app: players build on the phone, and no new desktop releases are made. The former repository,
+> [Bloodborne-android-rebuild-tool](https://github.com/ducvd89/Bloodborne-android-rebuild-tool), is archived (read-only); the app's pinned tool binary is
+> its v1.3.0 release (commit 6ebb33b). The text below about PC downloads describes those releases.
+
 The [Bloodborne Android port](https://github.com/ducvd89/Bloodborne-Android) runs the game only as **native ARM64 code**: the game's x86-64 code is recompiled ahead of
 time from **your own** copy of the game, once, into a file (`libbbaot.so`). This tool does that recompiling. You can run it in two places:
 
@@ -185,8 +190,8 @@ The developer build (the command line tool and the test runners). It needs clang
 AArch64 and X86 targets, cmake, ninja, git, python3 and zlib:
 
 ```
-git clone --recursive https://github.com/ducvd89/Bloodborne-android-rebuild-tool
-cd Bloodborne-android-rebuild-tool
+git clone https://github.com/ducvd89/Bloodborne-Android
+cd Bloodborne-Android/tools/recomp
 cmake -S . -B out/recomp-build -G Ninja
 nice -n 19 cmake --build out/recomp-build -j 22
 # -> out/recomp-build/bb-recomp, bb-recomp-asmtest, bb-recomp-difftest
@@ -194,7 +199,7 @@ nice -n 19 cmake --build out/recomp-build -j 22
 
 The first configure fetches FEX-Emu 2609.1 (the commit `third_party/FEX` pins, shallow, with only
 the submodules the front end needs, into `out/recomp-fex`; this needs network once and does not
-modify any checkout). A recursive clone leaves `third_party/FEX` empty on purpose: FEX's own
+modify any checkout). `third_party/FEX` is not part of the repository on purpose: FEX's own
 submodules include about 150 MB of test binaries that the tool does not use. To use your own FEX
 checkout pass `-DFEX_GIT_DIR=<path>`, for a ready tree `-DFEX_SOURCE_DIR=<path>`.
 
@@ -270,15 +275,14 @@ nice -n 19 ./configure --prefix=$PWD/../install && nice -n 19 make -j22 install 
 phone's runtime can still apply the port's patches and hooks to native code) are generated and **checked
 in**. They hold addresses, patch bytes and hook declarations, no game code. Building the tool does not
 regenerate them. The generators read the sources of the Android port and the game's own files, so
-regenerating or checking a catalog needs the **main project checked out** and the eboot and linked image
+regenerating or checking a catalog reads the **main project** (this repository, `../..`) and needs the eboot and linked image
 that the tool makes from your PKGs (`--keep-work` leaves them in `<out>/.bbwork`):
 
 ```
-git clone https://github.com/ducvd89/Bloodborne-Android ../Bloodborne-Android
-variants/gen_patch_parts.py --main-repo ../Bloodborne-Android --eboot <eboot.elf> --check variants/patch-parts.txt
-variants/gen_hooks_shim.py  --main-repo ../Bloodborne-Android --check variants/hooks-shim.txt
-variants/gen_patchers.py    --main-repo ../Bloodborne-Android --eboot <eboot.elf> --boot <boot-linked.bin> --check
-variants/gen_bbsc.py        --main-repo ../Bloodborne-Android --eboot <eboot.elf> --check
+variants/gen_patch_parts.py --main-repo ../.. --eboot <eboot.elf> --check variants/patch-parts.txt
+variants/gen_hooks_shim.py  --main-repo ../.. --check variants/hooks-shim.txt
+variants/gen_patchers.py    --main-repo ../.. --eboot <eboot.elf> --boot <boot-linked.bin> --check
+variants/gen_bbsc.py        --main-repo ../.. --eboot <eboot.elf> --check
 ```
 
 `BB_MAIN_REPO` can replace `--main-repo`; leave out `--check` to rewrite a catalog.
@@ -295,7 +299,7 @@ variants/gen_bbsc.py        --main-repo ../Bloodborne-Android --eboot <eboot.elf
 | `macos/` | support files of the macOS build: FEX's CMake patch, Linux header and system call stand-ins, the allocator back end |
 | `shared/prepare/` | the game image builder (`bb-prepare`), shared with the Android app; compiled into the tool |
 | `shared/pkg-tool/` | the build script and the patches for `ps4-pkg-tool`, and the script that fetches its source |
-| `third_party/FEX` | the pin of FEX-Emu 2609.1 (a submodule; `fetch-fex.sh` fetches it) |
+| `fetch-fex.sh` | fetches the pinned FEX-Emu 2609.1 (`third_party/FEX`, when it exists, is used instead) |
 | `tests/recomp-pkgs/` | synthetic PKGs and a stand-in PKG tool for the PKG step |
 | `docs/` | the guide for players ([NATIVE_CPU.md](docs/NATIVE_CPU.md)), the compiler reference ([COMPILER.md](docs/COMPILER.md)) and the design documents ([RECOMP_ABI.md](docs/RECOMP_ABI.md), [RECOMP_HOOKS.md](docs/RECOMP_HOOKS.md), [STATIC_RECOMPILE_PLAN.md](docs/STATIC_RECOMPILE_PLAN.md)) |
 | `NOTICES`, `ADDITIONAL_TERMS.md`, `LICENSE` | third-party notices, the additional terms, the license |

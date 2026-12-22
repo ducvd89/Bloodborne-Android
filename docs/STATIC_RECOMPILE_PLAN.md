@@ -3,6 +3,7 @@
 > **Status.** All phases are done. Since phase 7 (release 2.0.0) the Android runtime contains no FEXCore: `libbbcpu.so` is the ahead-of-time unit engine alone
 > (`cpu/guest_cpu_aot.cpp` + `cpu/guest_cpu_native.cpp`, about 0.9 MB), and the app cannot start the game without a matching `libbbaot.so`, which every player builds
 > once on a PC with the Bloodborne Android Rebuild Tool (https://github.com/ducvd89/Bloodborne-android-rebuild-tool, the `tools/recomp` submodule of this repository). See "Phase 7 status" below.
+> The tool's source is now in `tools/recomp` itself; that repository is archived.
 > The text from here on is the plan as written, with FEX as oracle and fallback; the paths `tools/recomp/...` now live in the tool repository.
 
 Goal: the game's x86-64 code runs on Android as ARM64 code compiled ahead of time, and FEXCore

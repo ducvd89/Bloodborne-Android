@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# tools/android/prepare (bb-prepare, run on the phone) and shared/prepare of the Rebuild Tool repository (the tools/recomp submodule, run on the PC) are
+# tools/android/prepare (bb-prepare, run on the phone) and shared/prepare of the Rebuild Tool (tools/recomp, compiled into the tool) are
 # the same code (tools/android/prepare/SYNC.md). Compares them, ignoring the "SPDX-License-Identifier" header lines (the files carry different ones).
-# Exit: 0 the same, 1 they differ, 2 the submodule is not checked out.
+# Exit: 0 the same, 1 they differ, 2 the tool's directory is missing.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 other=${1:-tools/recomp/shared/prepare}
 if [[ ! -d $other ]]; then
-    echo "check_prepare_sync: $other is missing (git submodule update --init tools/recomp)" >&2
+    echo "check_prepare_sync: $other is missing" >&2
     exit 2
 fi
 fail=0

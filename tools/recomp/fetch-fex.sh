@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Prepares the FEX source tree the build needs: FEX-Emu 2609.1 (9fbdc00bd6401aff3b32d79e78ff98b8a13e4dcf, the commit third_party/FEX pins) with the
+# Prepares the FEX source tree the build needs: FEX-Emu 2609.1 (9fbdc00bd6401aff3b32d79e78ff98b8a13e4dcf, fex_commit below) with the
 # submodules the front end needs.
 #   ./fetch-fex.sh [<FEX git checkout> [<dest dir>]]      (defaults: third_party/FEX, out/recomp-fex; CMake runs it by itself)
-# - A usable checkout is one with a .git (third_party/FEX after `git submodule update --init --checkout third_party/FEX`, or any FEX clone):
+# - A usable checkout is one with a .git (a FEX clone at third_party/FEX, or anywhere):
 #   its tracked files come from `git archive HEAD`, so the checkout itself is not modified.
-# - Without one (a plain `git clone --recursive` of this repository leaves third_party/FEX empty on purpose: FEX's own submodules include test
-#   binaries of about 150 MB that the tool does not use), FEX is fetched shallow at the pinned commit into .local-deps/src/FEX-git first.
+# - Without one (the repository does not carry FEX: its own submodules include test binaries of about 150 MB that the tool does not use),
+#   FEX is fetched shallow at the pinned commit into .local-deps/src/FEX-git first.
 # Each needed submodule is then fetched at the commit FEX pins (shallow, from the URL in FEX's .gitmodules). Needs network the first time; later
 # runs are no-ops.
 set -euo pipefail

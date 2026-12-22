@@ -13,8 +13,8 @@ cmake_minimum_required(VERSION 3.20)
 project(bb-recomp-driver NONE)
 include(ExternalProject)
 
-# FEX source. FEX_GIT_DIR is a git checkout of FEX 2609.1 (default third_party/FEX, a submodule pinned to FEX-2609.1 that a plain
-# `git clone --recursive` leaves empty on purpose, see fetch-fex.sh). FEX's own submodules (fmt, unordered_dense, ...) are
+# FEX source. FEX_GIT_DIR is a git checkout of FEX 2609.1 (default third_party/FEX, which the repository does not carry: see
+# fetch-fex.sh). FEX's own submodules (fmt, unordered_dense, ...) are
 # often not initialised either: then fetch-fex.sh builds a prepared tree under out/recomp-fex (fetching FEX itself when the
 # checkout is empty) without touching the checkout. Set FEX_SOURCE_DIR to use a ready tree directly.
 set(FEX_GIT_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/FEX" CACHE PATH "git checkout of FEX 2609.1")

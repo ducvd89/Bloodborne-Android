@@ -6,7 +6,7 @@
 #            libc/libm/libdl; build_release_runtime.py bundles it, the app's PKG installs run it from
 #            files/bbport/bionic/bin/; build_bionic.sh builds it)
 #   host  -> out/host/pkg-tool/ps4-pkg-tool   (tests/test_mods_android.py, tests/android-mods)
-# (The Rebuild Tool's own copy for Linux and Windows is built by the tool repository: tools/recomp/shared/pkg-tool/build_pkg_tool.sh.)
+# (The Rebuild Tool's own copy for Linux and Windows is built by tools/recomp/shared/pkg-tool/build_pkg_tool.sh.)
 # Usage: tools/android/build_pkg_tool.sh [android|host|all]   (default: all)
 # Our patches (tools/android/pkg-tool-patches: byte progress, 64-bit offsets for multi-GB PKGs) are
 # applied to a copy of the source in out/pkg-tool-src; the original is never touched.
