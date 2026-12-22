@@ -1,0 +1,982 @@
+// SPDX-FileCopyrightText: Copyright 2026 bbport contributors
+
+// SPDX-License-Identifier: GPL-2.0-or-later
+// bbport translator v2, step 5: module assembly and the supported-subset gate. A program is
+// refused before any code is emitted when it needs an instruction, resource form or control-flow
+// shape the first slice does not lower; the corpus report counts those reasons.
+#include <algorithm>
+#include <array>
+
+#include "shader/v2/decode/mimg_modifiers.h"
+#include "shader/v2/spirv/spirv_builder.h"
+#include "shader/abi_v2/spec_constants.h"
+
+namespace GcnV2::Spirv {
+
+namespace {
+
+std::string ModifierNames(u32 mods) {
+    std::string names;
+    const auto add = [&names, mods](GcnV2::MimgModifier modifier, const char* name) {
+        if ((mods & (1u << u32(modifier))) == 0) {
+            return;
+        }
+        if (!names.empty()) {
+            names += '+';
+        }
+        names += name;
+    };
+    add(GcnV2::MimgModifier::Lod, "lod");
+    add(GcnV2::MimgModifier::LodBias, "bias");
+    add(GcnV2::MimgModifier::LodClamp, "clamp");
+    add(GcnV2::MimgModifier::Derivative, "deriv");
+    add(GcnV2::MimgModifier::CoarseDerivative, "coarse");
+    add(GcnV2::MimgModifier::Level0, "lz");
+    add(GcnV2::MimgModifier::Pcf, "pcf");
+    add(GcnV2::MimgModifier::Offset, "offset");
+    return names;
+}
+
+const std::string& MemName(const Ir::Program& program, const Ir::MemInfo& mem) {
+    static const std::string unknown = "?";
+    return mem.name < program.mem_names.size() ? program.mem_names[mem.name] : unknown;
+}
+
+} // namespace
+
+const char* StageName(Stage stage) noexcept {
+    switch (stage) {
+    case Stage::Vertex:
+        return "vs";
+    case Stage::Fragment:
+        return "ps";
+    case Stage::Compute:
+        return "cs";
+    case Stage::Export:
+        return "es";
+    case Stage::Local:
+        return "ls";
+    case Stage::Geometry:
+        return "gs";
+    case Stage::Hull:
+        return "hs";
+    case Stage::Domain:
+        return "ds";
+    }
+    return "?";
+}
+
+Builder::Builder(const Ir::Program& program, const Cfg::Program& cfg,
+                 const Cfg::Dominators& dominators, const Cfg::Tree& tree,
+                 const Plan::Plan& plan, Stage stage, const VertexExportMap* exports,
+                 u32 subgroup_size, const ComputeInfo* compute, const GeometryInfo* geometry,
+                 const TessellationInfo* tess, u32 user_data_binding, u32 user_data_mask,
+                 bool user_data_vertex, bool buffer_offsets, const VertexStageInfo* vertex,
+                 const FragmentStageInfo* fragment)
+    : program_{program}, cfg_{cfg}, dominators_{dominators}, tree_{tree}, plan_{plan},
+      stage_{stage}, exports_{exports}, subgroup_size_{subgroup_size}, compute_{compute},
+      geometry_{geometry}, tess_{tess}, vertex_{vertex}, fragment_{fragment},
+      user_data_binding_{user_data_binding}, user_data_mask_{user_data_mask},
+      user_data_vertex_{user_data_vertex}, buffer_offsets_{buffer_offsets},
+      module_{0x00010300u},
+      ir_of_cfg_(cfg.blocks.size(), Ir::NoBlock),
+      cfg_of_ir_(program.blocks.size(), Cfg::NoBlock), loops_(cfg.blocks.size()),
+      controls_(cfg.blocks.size()), merge_owner_(cfg.blocks.size() + 1, Cfg::NoBlock),
+      split_merges_(cfg.blocks.size()), split_emitted_(cfg.blocks.size(), 0) {
+    for (u32 i = 0; i < program.blocks.size(); ++i) {
+        const u32 cfg_block = program.blocks[i].cfg_block;
+        cfg_of_ir_[i] = cfg_block;
+        if (cfg_block < ir_of_cfg_.size()) {
+            ir_of_cfg_[cfg_block] = i;
+        }
+    }
+    values_.assign(program.values.size(), {});
+    value_types_.assign(program.values.size(), {});
+    value_ready_.assign(program.values.size(), 0);
+    block_labels_.resize(program.blocks.size());
+    cfg_labels_.assign(cfg.blocks.size(), {});
+}
+
+bool Builder::Fail(std::string reason, std::string detail) {
+    if (!failed_) {
+        reason_ = std::move(reason);
+        detail_ = std::move(detail);
+        failed_ = true;
+    }
+    return false;
+}
+
+bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
+    const u32 slot = inst.imm < plan_.node_slots.size() ? plan_.node_slots[inst.imm]
+                                                        : Plan::NoSlot;
+    switch (mem.kind) {
+    case Ir::MemKind::CacheOp:
+        return true;
+    case Ir::MemKind::ScalarLoad:
+        if (mem.words == 0) {
+            return Fail("memory_kind", "scalar load without a result");
+        }
+        return true;
+    case Ir::MemKind::BufferLoad:
+    case Ir::MemKind::BufferStore: {
+        if ((mem.flags & (Ir::MemLds | Ir::MemTfe)) != 0) {
+            std::string detail;
+            if ((mem.flags & Ir::MemLds) != 0) detail = "lds";
+            if ((mem.flags & Ir::MemTfe) != 0) detail += " tfe";
+            detail += " dfmt=" + std::to_string(mem.dfmt) + " nfmt=" + std::to_string(mem.nfmt);
+            return Fail("buffer_form", detail);
+        }
+        // Typed MTBUF formats come from the instruction; BUFFER_*_FORMAT_* formats come from the
+        // V# the draw binds and reach the plan through ResolveBufferFormats. Both lower to the
+        // same unpack/pack path, so the gate is the format, not the opcode.
+        if ((mem.flags & (Ir::MemTyped | Ir::MemFormatted)) != 0) {
+            Plan::BufferFormat format;
+            std::string detail;
+            if (!FormatOfMem(inst, mem, format, detail)) {
+                return Fail("buffer_form", detail);
+            }
+            if (!Plan::FormatSupported(format)) {
+                detail = "dfmt=" + std::to_string(format.raw_dfmt) + " nfmt=" +
+                         std::to_string(format.raw_nfmt) + " is not lowered";
+                return Fail("buffer_form", detail);
+            }
+            return true;
+        }
+        if (mem.size != 0 && mem.size != 4) {
+            // BUFFER_LOAD_UBYTE/SBYTE/USHORT/SSHORT read one byte or halfword and extend it to
+            // a dword; BUFFER_STORE_BYTE/SHORT write the same element through a narrowed view.
+            if ((mem.kind == Ir::MemKind::BufferLoad || mem.kind == Ir::MemKind::BufferStore) &&
+                (mem.size == 1 || mem.size == 2)) {
+                return true;
+            }
+            // DWORDX2/X3/X4 are still whole dwords: the emitter walks mem.words at +4 bytes.
+            if (mem.size == 8 || mem.size == 12 || mem.size == 16) {
+                return true;
+            }
+            return Fail("buffer_element", std::to_string(mem.size));
+        }
+        return true;
+    }
+    case Ir::MemKind::ImageSample:
+    case Ir::MemKind::ImageGather:
+    case Ir::MemKind::ImageLoad:
+    case Ir::MemKind::ImageStore: {
+        const bool fallback = slot == Plan::NoSlot || slot >= plan_.resources.size();
+        if (fallback && mem.kind == Ir::MemKind::ImageStore) {
+            return Fail("dynamic_resource", "storage image");
+        }
+        const Plan::Resource* resource = fallback ? nullptr : &plan_.resources[slot];
+        if (resource != nullptr) {
+            constexpr u32 read_usage =
+                Plan::UsageSample | Plan::UsageGather | Plan::UsageLoad;
+            if ((resource->usage & Plan::UsageStore) != 0 &&
+                (resource->usage & read_usage) != 0) {
+                // SPIR-V image types differ for sampled and storage images; one descriptor
+                // cannot be declared as both in the same module.
+                return Fail("image_usage", "mixed sample/store");
+            }
+            if (mem.kind == Ir::MemKind::ImageStore) {
+                if ((resource->usage & Plan::UsageStore) == 0) {
+                    return Fail("image_usage", "store on a sampled image");
+                }
+            } else if ((resource->usage & Plan::UsageStore) != 0) {
+                return Fail("image_usage", "sample/load on a storage image");
+            }
+        }
+        if ((mem.kind == Ir::MemKind::ImageSample || mem.kind == Ir::MemKind::ImageGather) &&
+            plan_.node_sampler_slots[inst.imm] == Plan::NoSlot) {
+            const Plan::DynamicReason reason =
+                inst.imm < plan_.node_sampler_reasons.size()
+                    ? plan_.node_sampler_reasons[inst.imm]
+                    : Plan::DynamicReason::Missing;
+            return Fail("dynamic_resource", std::string("sampler:") +
+                                               Plan::DynamicReasonName(reason));
+        }
+        // Coarse derivatives have no SPIR-V equivalent (`Grad` is exact); the GCN LOD clamp is
+        // a maximum level, while SPIR-V MinLod is a minimum, so neither is lowered by
+        // approximation. Everything else (bias, derivatives, offsets, compare) is.
+        const u32 forbidden =
+            MimgBit(GcnV2::MimgModifier::CoarseDerivative) |
+            MimgBit(GcnV2::MimgModifier::LodClamp);
+        if ((mem.image_mods & forbidden) != 0) {
+            return Fail("image_modifier", std::to_string(mem.image_mods) + " " +
+                                             ModifierNames(mem.image_mods & forbidden));
+        }
+        // OpImageGather's Lod/Bias operands need SPV_AMD_texture_gather_bias_lod, which is not
+        // declared; an explicit LOD or a bias gather therefore stays refused. _LZ (level zero)
+        // is lowered by four explicit-LOD samples, see EmitImage. Plain gather uses implicit
+        // LOD and is only valid in a fragment program (checked by the emitter).
+        if (mem.kind == Ir::MemKind::ImageGather &&
+            (mem.image_mods & (MimgBit(GcnV2::MimgModifier::LodBias) |
+                               MimgBit(GcnV2::MimgModifier::Derivative) |
+                               MimgBit(GcnV2::MimgModifier::Lod))) != 0) {
+            return Fail("image_modifier", "gather with bias/derivatives/LOD " +
+                                             ModifierNames(mem.image_mods));
+        }
+        if (mem.dmask == 0 && mem.kind != Ir::MemKind::ImageStore) {
+            return Fail("image_dmask", "empty dmask");
+        }
+        if (mem.kind == Ir::MemKind::ImageGather && std::popcount(mem.dmask) != 1) {
+            return Fail("image_dmask", "gather needs exactly one channel");
+        }
+        const bool arrayed = (mem.flags & Ir::MemDa) != 0 ||
+                             (!fallback && (resource->usage & Plan::UsageArray) != 0);
+        if (fallback && arrayed) {
+            // The temporary fallback image is a non-arrayed 2D image; a vec3 coordinate
+            // would not match its declared type.
+            return Fail("dynamic_resource", "arrayed image without a descriptor");
+        }
+        const u32 coordinates = arrayed ? 3 : 2;
+        const u32 modifier_words = ImageModifierWords(mem.image_mods);
+        if (mem.address_words < modifier_words + coordinates) {
+            return Fail("image_coordinate", "not enough address words");
+        }
+        // _LZ has no LOD operand: its level is the constant zero. Only _L carries one, after
+        // the coordinates.
+        const bool lod_operand = (mem.image_mods & MimgBit(GcnV2::MimgModifier::Lod)) != 0;
+        if (lod_operand && mem.address_words < modifier_words + coordinates + 1) {
+            return Fail("image_lod", "explicit LOD without an operand");
+        }
+        if (mem.kind == Ir::MemKind::ImageStore &&
+            mem.data_words < u32(std::popcount(mem.dmask))) {
+            return Fail("image_store_data", "not enough data words");
+        }
+        return true;
+    }
+    case Ir::MemKind::SharedLoad:
+    case Ir::MemKind::SharedStore: {
+        if (mem.space != Ir::MemSpace::Shared || (mem.flags & Ir::MemGds) != 0) {
+            // GDS is a different address space with its own ordering; not this slice.
+            return Fail("shared_or_atomic", MemName(program_, mem));
+        }
+        if (stage_ == Stage::Local && mem.kind == Ir::MemKind::SharedStore) {
+            // The local shader's LDS stores are the patch attributes the hull shader reads, not
+            // shared memory: Vulkan has no Workgroup storage in a vertex program. Only the
+            // whole-dword forms can be attributes; a sub-dword store has no component mapping.
+            if (mem.size != 4 && mem.size != 8) {
+                return Fail("shared_or_atomic", MemName(program_, mem) + " local store size");
+            }
+            return true;
+        }
+        if (stage_ == Stage::Hull || stage_ == Stage::Domain) {
+            // The tessellation stages carry the patch through LDS; the emitter maps the
+            // accesses onto the arrayed patch interface instead of Workgroup storage.
+            if (mem.size != 4 && mem.size != 8) {
+                return Fail("tess_size", MemName(program_, mem));
+            }
+            return true;
+        }
+        // Vulkan limits Workgroup storage to compute/mesh/task shaders. A vertex or fragment
+        // program has no legal LDS lowering: a Workgroup array would be rejected by spirv-val,
+        // and Private storage would lose the cross-invocation sharing the hardware provides.
+        if (stage_ != Stage::Compute) {
+            return Fail("shared_or_atomic", MemName(program_, mem) + " LDS needs compute");
+        }
+        // The workgroup array is sized from LDS_SIZE; a program that addresses LDS without an
+        // allocated window would read outside it, so it is refused rather than given a guess.
+        if (compute_ == nullptr || compute_->lds_size == 0) {
+            return Fail("lds_size", MemName(program_, mem));
+        }
+        return true;
+    }
+    case Ir::MemKind::Swizzle:
+        // DS_SWIZZLE_B32 permutes lanes inside a 32-lane group; it touches no shared memory.
+        if (inst.args.empty()) {
+            return Fail("swizzle", "missing source operand");
+        }
+        return true;
+    case Ir::MemKind::BufferAtomic: {
+        if ((mem.flags & (Ir::MemTyped | Ir::MemFormatted | Ir::MemLds | Ir::MemTfe)) != 0) {
+            return Fail("buffer_atomic", MemName(program_, mem) + " form");
+        }
+        // BUFFER_ATOMIC_*_X2 is a 64-bit atomic: OpAtomic* on u64 needs the Int64Atomics
+        // capability and Vulkan's shaderBufferInt64Atomics feature, which this slice does not
+        // query. Refuse rather than emit a module that may not be usable on the device.
+        if (mem.size == 8) {
+            return Fail("buffer_atomic", MemName(program_, mem) + " needs int64 atomics");
+        }
+        if (mem.size != 4) {
+            return Fail("buffer_atomic", MemName(program_, mem) + " form");
+        }
+        return true;
+    }
+    case Ir::MemKind::SharedAtomic: {
+        if (mem.space != Ir::MemSpace::Shared ||
+            (mem.flags & (Ir::MemGds | Ir::MemDual)) != 0) {
+            return Fail("shared_atomic", MemName(program_, mem));
+        }
+        if (stage_ != Stage::Compute) {
+            return Fail("shared_atomic", MemName(program_, mem) + " LDS needs compute");
+        }
+        if (compute_ == nullptr || compute_->lds_size == 0) {
+            return Fail("lds_size", MemName(program_, mem));
+        }
+        if (mem.size == 8) {
+            return Fail("shared_atomic", MemName(program_, mem) + " needs int64 atomics");
+        }
+        if (mem.size != 4) {
+            return Fail("shared_atomic", MemName(program_, mem) + " form");
+        }
+        return true;
+    }
+    case Ir::MemKind::ImageAtomic: {
+        return Fail("shared_or_atomic", MemName(program_, mem));
+    }
+    case Ir::MemKind::DataAppend:
+    case Ir::MemKind::DataConsume: {
+        const std::string_view name = MemName(program_, mem);
+        if (name == "DS_ORDERED_COUNT") {
+            // The ordered form has stronger ordering than the append counter; lowering it as a
+            // plain atomic would lose that guarantee.
+            return Fail("gds_counter", "DS_ORDERED_COUNT");
+        }
+        if (mem.address_arg == Ir::NoArg || mem.exec_arg == Ir::NoArg) {
+            return Fail("gds_counter", std::string(name) + " missing address or EXEC");
+        }
+        const bool fallback = slot == Plan::NoSlot || slot >= plan_.resources.size();
+        if (fallback || plan_.resources[slot].kind != Plan::ResourceKind::Gds) {
+            return Fail("gds_counter", std::string(name) + " without a GDS slot");
+        }
+        // The counter update is one atomic per wave, reconstructed from a 64-lane ballot and
+        // the following MBCNT. GCN wave64 is a module assumption, like LDS and DS_SWIZZLE.
+        if (subgroup_size_ != 64) {
+            return Fail("wave_size", std::string(name));
+        }
+        return true;
+    }
+    case Ir::MemKind::ImageQuery: {
+        const std::string_view name =
+            mem.name < program_.mem_names.size()
+                ? std::string_view(program_.mem_names[mem.name])
+                : std::string_view("?");
+        const bool resinfo = name.starts_with("IMAGE_GET_RESINFO");
+        const bool get_lod = name.starts_with("IMAGE_GET_LOD");
+        if (!resinfo && !get_lod) {
+            return Fail("image_query", std::string(name));
+        }
+        const bool fallback = slot == Plan::NoSlot || slot >= plan_.resources.size();
+        const Plan::Resource* resource = fallback ? nullptr : &plan_.resources[slot];
+        const bool arrayed = (mem.flags & Ir::MemDa) != 0 ||
+                             (!fallback && (resource->usage & Plan::UsageArray) != 0);
+        if (fallback && arrayed) {
+            // The temporary fallback image is non-arrayed; the query result arity would differ.
+            return Fail("dynamic_resource", "arrayed image without a descriptor");
+        }
+        if (!fallback && (resource->usage & Plan::UsageStore) != 0 &&
+            (resource->usage & (Plan::UsageSample | Plan::UsageGather | Plan::UsageLoad)) ==
+                0) {
+            // A storage-only T# is declared with Sampled=2; OpImageQuerySizeLod/Levels and
+            // OpTypeSampledImage require a sampled image.
+            return Fail("image_query", "query on a storage image");
+        }
+        if (get_lod) {
+            // OpImageQueryLod computes the implicit LOD from derivatives and is therefore
+            // restricted to the Fragment execution model. A vertex shader that asks for it
+            // would otherwise emit an invalid module.
+            if (stage_ != Stage::Fragment) {
+                return Fail("image_stage", "GET_LOD outside a fragment program");
+            }
+            if (plan_.node_sampler_slots[inst.imm] == Plan::NoSlot) {
+                const Plan::DynamicReason reason =
+                    inst.imm < plan_.node_sampler_reasons.size()
+                        ? plan_.node_sampler_reasons[inst.imm]
+                        : Plan::DynamicReason::Missing;
+                return Fail("dynamic_resource", std::string("sampler:") +
+                                                   Plan::DynamicReasonName(reason));
+            }
+            if (mem.address_words < ((mem.flags & Ir::MemDa) != 0 ? 3u : 2u)) {
+                return Fail("image_coordinate", "not enough address words");
+            }
+        } else if (mem.address_words < 1) {
+            return Fail("image_coordinate", "RESINFO without a LOD word");
+        }
+        return true;
+    }
+    case Ir::MemKind::Clock:
+        return Fail("clock", "S_MEMTIME is outside the first slice");
+    case Ir::MemKind::Export:
+        return true;
+    case Ir::MemKind::Interp:
+        if (stage_ != Stage::Fragment) {
+            return Fail("interp_stage", "VINTRP outside a fragment program");
+        }
+        if (mem.attr >= 32 || mem.chan >= 4) {
+            return Fail("interp_attr", std::to_string(mem.attr));
+        }
+        return true;
+    }
+    return Fail("memory_kind", Ir::OpName(inst.op));
+}
+
+bool Builder::CheckSupported() {
+    if (!IsVertexClass(stage_) && stage_ != Stage::Fragment && stage_ != Stage::Compute &&
+        stage_ != Stage::Geometry && stage_ != Stage::Hull && stage_ != Stage::Domain) {
+        return Fail("stage", StageName(stage_));
+    }
+    if (stage_ == Stage::Hull || stage_ == Stage::Domain) {
+        // The patch layout, the topology and the control-point counts are module content, so a
+        // module without them cannot mean what the GCN program means.
+        if (tess_ == nullptr) {
+            return Fail("tess_state", "missing tessellation state");
+        }
+        const Shader::TessellationDataConstantBuffer& constants = tess_->constants;
+        if (tess_->input_control_points == 0 || tess_->input_control_points > 32 ||
+            tess_->output_control_points == 0 || tess_->output_control_points > 32) {
+            return Fail("tess_state", "control point count");
+        }
+        if (constants.hs_cp_stride == 0 || constants.hs_cp_stride % 16 != 0 ||
+            constants.hs_cp_stride / 16 > 32) {
+            return Fail("tess_state", "output stride " + std::to_string(constants.hs_cp_stride));
+        }
+        if (constants.ls_stride == 0 || constants.ls_stride % 16 != 0) {
+            return Fail("tess_state", "input stride " + std::to_string(constants.ls_stride));
+        }
+        if (constants.patch_const_size % 16 != 0) {
+            return Fail("tess_state", "patch constant size");
+        }
+        switch (tess_->primitive) {
+        case ::Gcn::TessellationType::Isoline:
+        case ::Gcn::TessellationType::Triangle:
+        case ::Gcn::TessellationType::Quad:
+            break;
+        default:
+            return Fail("tess_state", "primitive");
+        }
+    }
+    if (stage_ == Stage::Geometry) {
+        if (geometry_ == nullptr) {
+            // Topology, output count and the copy shader's ring map are draw state, so the
+            // module cannot be built without them; guessing would put the outputs elsewhere.
+            return Fail("geometry_state", "missing geometry state");
+        }
+        u32 vertices = 0;
+        switch (geometry_->in_primitive) {
+        case GeometryInputPrimitive::Points:
+            vertices = 1;
+            break;
+        case GeometryInputPrimitive::Lines:
+            vertices = 2;
+            break;
+        case GeometryInputPrimitive::LinesAdjacency:
+            vertices = 4;
+            break;
+        case GeometryInputPrimitive::Triangles:
+            vertices = 3;
+            break;
+        case GeometryInputPrimitive::TrianglesAdjacency:
+            vertices = 6;
+            break;
+        }
+        if (geometry_->input_vertices != vertices) {
+            return Fail("geometry_state", "input vertices do not match the topology");
+        }
+        if (geometry_->output_vertices == 0 || geometry_->output_vertices > 256) {
+            return Fail("geometry_state", std::to_string(geometry_->output_vertices));
+        }
+        if (geometry_->ring_vertices == 0 || geometry_->dwords_per_vertex == 0 ||
+            geometry_->invocations == 0 || geometry_->invocations > 32) {
+            return Fail("geometry_state", "ring layout");
+        }
+        for (const GeometryOutput& output : geometry_->outputs) {
+            if (output.component >= 4) {
+                return Fail("geometry_state",
+                            "output component " + std::to_string(output.component));
+            }
+            if (!output.position && output.location >= 32) {
+                return Fail("geometry_state",
+                            "output location " + std::to_string(output.location));
+            }
+        }
+    }
+    if (stage_ == Stage::Compute) {
+        if (compute_ == nullptr) {
+            // LocalSize, the TGID SGPRs and the LDS window are module content, not defaults.
+            return Fail("compute_info", "missing COMPUTE_* register state");
+        }
+        // GCN compute is a 64-lane wave and the old pipeline asks for it explicitly
+        // (pipeline.cpp Wave64); with any other subgroup the lane masks, MBCNT and the LDS
+        // layout would not match the hardware the program was written for.
+        if (subgroup_size_ != 64) {
+            return Fail("wave_size", "compute needs a 64-lane subgroup");
+        }
+        u64 threads = 1;
+        for (const u32 count : compute_->num_thread) {
+            if (count == 0 || count > 1024) {
+                return Fail("compute_size", std::to_string(count));
+            }
+            threads *= count;
+        }
+        if (threads > 1024) {
+            return Fail("compute_size", std::to_string(threads));
+        }
+        if (compute_->lds_size > 65536 || compute_->lds_size % 4 != 0) {
+            return Fail("compute_lds", std::to_string(compute_->lds_size));
+        }
+        u32 system = compute_->user_data_dwords;
+        for (const bool enabled : compute_->tgid_enable) {
+            system += enabled ? 1 : 0;
+        }
+        if (system > Ir::SgprCount) {
+            return Fail("compute_userdata", std::to_string(compute_->user_data_dwords));
+        }
+    }
+    if (plan_.swizzle_nodes != 0 && subgroup_size_ != 32 && subgroup_size_ != 64) {
+        // A GCN wave has two 32-lane halves; DS_SWIZZLE_B32 never crosses a half. Only a
+        // subgroup of exactly 32 or 64 lanes maps each half onto one subgroup: smaller splits a
+        // half (the shuffle cannot cross), larger spans more than a wave and breaks the lane
+        // numbering. Refuse every other size instead of permuting the wrong lanes.
+        return Fail("wave_size", std::to_string(subgroup_size_));
+    }
+    if (program_.order_fallback && !state_machine_) {
+        return Fail("order_fallback", "structured tree did not cover the program");
+    }
+    if (program_.memory_unsupported != 0) {
+        return Fail("memory_unsupported", std::to_string(program_.memory_unsupported));
+    }
+    if (program_.blocks.empty()) {
+        return Fail("empty_program", {});
+    }
+    for (u32 b = 0; b < cfg_.blocks.size(); ++b) {
+        if (dominators_.reachable[b] == 0) {
+            continue;
+        }
+        const Cfg::Block& block = cfg_.blocks[b];
+        if (block.succ.size() > 2) {
+            return Fail("successors", std::to_string(b));
+        }
+        for (const Cfg::Edge& edge : block.succ) {
+            if (edge.kind == Cfg::EdgeKind::Indirect) {
+                return Fail("indirect_branch", std::to_string(b));
+            }
+        }
+        if (block.succ.size() == 2 && !state_machine_ && !IsLoopHeader(b) &&
+            controls_[b].selection_merge == Cfg::NoBlock) {
+            return Fail("branch_without_merge", std::to_string(b));
+        }
+    }
+    for (const Ir::Block& block : program_.blocks) {
+        for (const Ir::Inst& inst : block.insts) {
+            if (inst.op == Ir::Op::Opaque) {
+                const std::string name =
+                    inst.imm < program_.opaque_names.size() ? program_.opaque_names[inst.imm]
+                                                            : "opaque";
+                return Fail("opaque_alu", name);
+            }
+            if (inst.op == Ir::Op::Nop) {
+                continue;
+            }
+            if (inst.op == Ir::Op::EmitVertex || inst.op == Ir::Op::EndPrimitive) {
+                // EmitVertex/EndPrimitive exist only in a geometry program; anywhere else the
+                // message is not a GS message and dropping it would lose work.
+                if (stage_ != Stage::Geometry) {
+                    return Fail("emit_stage", StageName(stage_));
+                }
+                continue;
+            }
+            if (inst.op == Ir::Op::Barrier) {
+                // S_BARRIER orders the workgroup's LDS accesses. Only compute and the hull
+                // stage have a Vulkan workgroup; a domain or fragment barrier has no
+                // workgroup to order and is refused.
+                if (stage_ != Stage::Compute && stage_ != Stage::Hull) {
+                    return Fail("barrier_stage", StageName(stage_));
+                }
+                continue;
+            }
+            if (Ir::IsMemoryOp(inst.op)) {
+                if (inst.imm >= program_.mem.size()) {
+                    return Fail("memory_payload", std::to_string(inst.imm));
+                }
+                if (!MemorySupported(inst, program_.mem[inst.imm])) {
+                    return false;
+                }
+                continue;
+            }
+            if (!AluSupported(inst.op)) {
+                return Fail("alu_op", Ir::OpName(inst.op));
+            }
+        }
+    }
+    return true;
+}
+
+bool Builder::EmitInst(const Ir::Block& block, const Ir::Inst& inst) {
+    if (inst.op == Ir::Op::Nop) {
+        return true;
+    }
+    if (inst.op == Ir::Op::Barrier) {
+        return EmitBarrier();
+    }
+    if (inst.op == Ir::Op::EmitVertex) {
+        module_.OpEmitVertex();
+        return true;
+    }
+    if (inst.op == Ir::Op::EndPrimitive) {
+        module_.OpEndPrimitive();
+        return true;
+    }
+    if (inst.op == Ir::Op::Opaque) {
+        return Fail("opaque_alu", "unreachable after the supported check");
+    }
+    if (Ir::IsMemoryOp(inst.op)) {
+        if (inst.imm >= program_.mem.size()) {
+            return Fail("memory_payload", std::to_string(inst.imm));
+        }
+        const Ir::MemInfo& mem = program_.mem[inst.imm];
+        if ((stage_ == Stage::Hull || stage_ == Stage::Domain) &&
+            (mem.kind == Ir::MemKind::SharedLoad || mem.kind == Ir::MemKind::SharedStore)) {
+            return EmitTessShared(inst, mem);
+        }
+        return EmitMemory(block, inst, mem);
+    }
+    return EmitAlu(block, inst);
+}
+
+bool Builder::EmitBlock(const Ir::Block& block) {
+    current_block_ = block.order;
+    module_.AddLabel(block_labels_[block.order]);
+    if (state_machine_) {
+        EmitStateMachinePhis(block);
+    } else {
+        EmitPhis(block);
+    }
+    for (const Ir::Inst& inst : block.insts) {
+        if (!EmitInst(block, inst)) {
+            current_block_ = Ir::NoBlock;
+            return false;
+        }
+    }
+    if (state_machine_) {
+        EmitStateMachineTerminator(block);
+    } else {
+        EmitTerminator(block);
+    }
+    current_block_ = Ir::NoBlock;
+    return !failed_;
+}
+
+bool Builder::Run(std::vector<u32>& out, Error* error) {
+    module_.AddCapability(spv::Capability::Shader);
+    // A store-only storage image is declared format-less (the binder's view carries the guest
+    // T# format); writing through it needs this capability, as the old backend's storage images
+    // (ImageFormat::Unknown) did.
+    for (const auto& resource : plan_.resources) {
+        if (resource.kind == Plan::ResourceKind::Image &&
+            (resource.usage & Plan::UsageStore) != 0 &&
+            (resource.usage & (Plan::UsageAtomic | Plan::UsageSample | Plan::UsageGather |
+                               Plan::UsageLoad)) == 0) {
+            module_.AddCapability(spv::Capability::StorageImageWriteWithoutFormat);
+            break;
+        }
+    }
+    module_.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    if (stage_ == Stage::Fragment) {
+        // The old backend's vertex prologue reads the draw parameters from the Vulkan builtins,
+        // not from the user data (translate.cpp EmitPrologue); VertexBuiltin declares
+        // SPV_KHR_shader_draw_parameters for the module that reads one (see there).
+        // The export state (MRT format and component swizzle) is draw-time state, as in the old
+        // frontend's BB_SPEC_CONST path: one module per program, the pipeline supplies the values
+        // from its key. All ids are declared so the pipeline can pass one uniform block.
+        for (u32 id = 0; id < Shader::AbiV2::SpecConstantCount; ++id) {
+            SpecConstantU32(id);
+        }
+    }
+    for (const Basic basic : {Basic::Bool, Basic::U16, Basic::I16, Basic::U32, Basic::I32,
+                              Basic::U64, Basic::I64, Basic::F16, Basic::F32, Basic::F64}) {
+        Undef(T(basic));
+    }
+    if (!CollectControl(tree_.root)) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    if (!CheckSupported()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    // The V_INTERP_P2 qualifiers are part of the module (input decorations), so they are resolved
+    // from the program and the draw's SPI_PS_INPUT_ADDR before any code is emitted.
+    if (!CollectInterpQualifiers()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    if (!DeclareResources()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+
+    block_exit_labels_.assign(program_.blocks.size(), Sirit::Id{});
+    for (u32 i = 0; i < program_.blocks.size(); ++i) {
+        block_labels_[i] = module_.OpLabel();
+        module_.Name(block_labels_[i], "block_" + std::to_string(i));
+        const u32 cfg_block = program_.blocks[i].cfg_block;
+        if (cfg_block < cfg_labels_.size()) {
+            cfg_labels_[cfg_block] = block_labels_[i];
+        }
+    }
+    exit_label_ = module_.OpLabel();
+    module_.Name(exit_label_, "exit");
+    entry_label_ = module_.OpLabel();
+    module_.Name(entry_label_, "entry");
+
+    if (state_machine_) {
+        sm_state_of_cfg_.assign(cfg_.blocks.size(), 0);
+        for (u32 i = 0; i < program_.blocks.size(); ++i) {
+            const u32 cfg_block = program_.blocks[i].cfg_block;
+            if (cfg_block < sm_state_of_cfg_.size()) {
+                sm_state_of_cfg_[cfg_block] = i + 1;
+            }
+        }
+        sm_header_ = module_.OpLabel();
+        module_.Name(sm_header_, "sm_header");
+        sm_dispatch_ = module_.OpLabel();
+        module_.Name(sm_dispatch_, "sm_dispatch");
+        sm_join_ = module_.OpLabel();
+        module_.Name(sm_join_, "sm_join");
+        sm_done_ = module_.OpLabel();
+        module_.Name(sm_done_, "sm_done");
+        sm_continue_ = module_.OpLabel();
+        module_.Name(sm_continue_, "sm_continue");
+    }
+
+    const Sirit::Id void_type = module_.TypeVoid();
+    fn_type_ = module_.TypeFunction(void_type);
+    main_fn_ = module_.OpFunction(void_type, spv::FunctionControlMask::MaskNone, fn_type_);
+    module_.Name(main_fn_, "main");
+    module_.AddLabel(entry_label_);
+    if (state_machine_) {
+        DeclareStateMachine();
+    }
+    for (u32 id = 0; id < program_.values.size(); ++id) {
+        if (program_.Value(id).kind == Ir::ValueKind::Entry) {
+            MaterializeEntry(id);
+        }
+    }
+    if (!EmitHullCopy()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    if (program_.blocks.empty()) {
+        module_.OpBranch(ExitLabel());
+    } else if (state_machine_) {
+        const u32 entry_ir = cfg_.entry < program_.block_of_cfg.size()
+                                 ? program_.block_of_cfg[cfg_.entry]
+                                 : Ir::NoBlock;
+        if (entry_ir != Ir::NoBlock) {
+            for (const Ir::Phi& phi : program_.blocks[entry_ir].phis) {
+                module_.OpStore(sm_phi_vars_[phi.result],
+                                As(EntryValueOfVar(phi.var, phi.type), TypeOf(phi.type)));
+            }
+        }
+        module_.OpStore(sm_state_var_, ConstU32(StateOf(cfg_.entry)));
+        module_.OpBranch(sm_header_);
+        module_.AddLabel(sm_header_);
+        module_.OpLoopMerge(exit_label_, sm_continue_, spv::LoopControlMask::MaskNone);
+        module_.OpBranch(sm_dispatch_);
+        module_.AddLabel(sm_dispatch_);
+        const Sirit::Id state = module_.OpLoad(T(Basic::U32), sm_state_var_);
+        module_.OpSelectionMerge(sm_join_, spv::SelectionControlMask::MaskNone);
+        std::vector<Sirit::Literal> literals;
+        std::vector<Sirit::Id> labels;
+        literals.reserve(program_.blocks.size());
+        labels.reserve(program_.blocks.size());
+        for (u32 i = 0; i < program_.blocks.size(); ++i) {
+            literals.emplace_back(u32(i + 1));
+            labels.push_back(block_labels_[i]);
+        }
+        module_.OpSwitch(state, sm_done_, literals, labels);
+    } else {
+        module_.OpBranch(block_labels_[0]);
+    }
+    if (state_machine_) {
+        for (const Ir::Block& block : program_.blocks) {
+            if (!EmitBlock(block)) {
+                if (error != nullptr) {
+                    error->reason = reason_;
+                    error->detail = detail_;
+                }
+                return false;
+            }
+        }
+        module_.AddLabel(sm_done_);
+        module_.OpBranch(exit_label_);
+        module_.AddLabel(sm_join_);
+        module_.OpBranch(sm_continue_);
+        module_.AddLabel(sm_continue_);
+        module_.OpBranch(sm_header_);
+    } else {
+        for (const Ir::Block& block : program_.blocks) {
+            EmitContinueBlocks(block.cfg_block);
+            EmitSplitMerges(block.cfg_block);
+            if (!EmitBlock(block)) {
+                if (error != nullptr) {
+                    error->reason = reason_;
+                    error->detail = detail_;
+                }
+                return false;
+            }
+        }
+        EmitContinueBlocks(cfg_.exit);
+        EmitSplitMerges(cfg_.exit);
+        EmitContinueBlocks(Cfg::NoBlock);
+        EmitDeferredSplitMerges();
+    }
+    module_.AddLabel(exit_label_);
+    // Every path that leaves the program reaches the exit block, so the old frontend's vertex
+    // epilogue belongs here: it rewrites the position the program stored (depth range, then the
+    // window-to-clip conversion), never the control flow.
+    EmitVertexEpilogue();
+    module_.OpReturn();
+    module_.OpFunctionEnd();
+
+    PatchPhis();
+    if (forward_missing_ != 0) {
+        Fail("forward_reference", missing_what_);
+    }
+    if (failed_) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    const spv::ExecutionModel model =
+        IsVertexClass(stage_)     ? spv::ExecutionModel::Vertex
+        : stage_ == Stage::Geometry ? spv::ExecutionModel::Geometry
+        : stage_ == Stage::Hull     ? spv::ExecutionModel::TessellationControl
+        : stage_ == Stage::Domain   ? spv::ExecutionModel::TessellationEvaluation
+        : stage_ == Stage::Fragment ? spv::ExecutionModel::Fragment
+                                    : spv::ExecutionModel::GLCompute;
+    module_.AddEntryPoint(model, main_fn_, "main", std::span<const Sirit::Id>(interfaces_));
+    if (stage_ == Stage::Hull) {
+        // The control-point pass runs once per output control point; the count is draw state
+        // (LS_HS_CONFIG), so it is part of the module and its key.
+        module_.AddCapability(spv::Capability::Tessellation);
+        module_.AddExecutionMode(main_fn_, spv::ExecutionMode::OutputVertices,
+                                 TessPatchSize());
+    }
+    if (stage_ == Stage::Domain) {
+        // The domain topology, the spacing and the winding are Vulkan execution modes, i.e.
+        // module content: VGT_TF_PARAM is draw state and must be in the pipeline key.
+        module_.AddCapability(spv::Capability::Tessellation);
+        switch (tess_->primitive) {
+        case ::Gcn::TessellationType::Isoline:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::Isolines);
+            break;
+        case ::Gcn::TessellationType::Triangle:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::Triangles);
+            break;
+        case ::Gcn::TessellationType::Quad:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::Quads);
+            break;
+        }
+        switch (tess_->partitioning) {
+        case ::Gcn::TessellationPartitioning::Integer:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::SpacingEqual);
+            break;
+        case ::Gcn::TessellationPartitioning::FracOdd:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::SpacingFractionalOdd);
+            break;
+        case ::Gcn::TessellationPartitioning::FracEven:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::SpacingFractionalEven);
+            break;
+        case ::Gcn::TessellationPartitioning::Pow2:
+            // Rounds factors to powers of two; Vulkan has no such spacing, integer spacing is
+            // the closest (the old backend warns and does the same).
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::SpacingEqual);
+            break;
+        }
+        module_.AddExecutionMode(main_fn_,
+                                 tess_->topology == ::Gcn::TessellationTopology::TriangleCcw
+                                     ? spv::ExecutionMode::VertexOrderCcw
+                                     : spv::ExecutionMode::VertexOrderCw);
+    }
+    if (stage_ == Stage::Geometry) {
+        // Topology, output count and instance count are execution modes, i.e. module content, so
+        // they come from GeometryInfo and belong to the module key.
+        module_.AddCapability(spv::Capability::Geometry);
+        switch (geometry_->in_primitive) {
+        case GeometryInputPrimitive::Points:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::InputPoints);
+            break;
+        case GeometryInputPrimitive::Lines:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::InputLines);
+            break;
+        case GeometryInputPrimitive::LinesAdjacency:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::InputLinesAdjacency);
+            break;
+        case GeometryInputPrimitive::Triangles:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::Triangles);
+            break;
+        case GeometryInputPrimitive::TrianglesAdjacency:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::InputTrianglesAdjacency);
+            break;
+        }
+        switch (geometry_->out_primitive) {
+        case GeometryOutputPrimitive::Points:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::OutputPoints);
+            break;
+        case GeometryOutputPrimitive::LineStrip:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::OutputLineStrip);
+            break;
+        case GeometryOutputPrimitive::TriangleStrip:
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::OutputTriangleStrip);
+            break;
+        }
+        module_.AddExecutionMode(main_fn_, spv::ExecutionMode::OutputVertices,
+                                 geometry_->output_vertices);
+        if (geometry_->invocations > 1) {
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::Invocations,
+                                     geometry_->invocations);
+        }
+    }
+    if (stage_ == Stage::Fragment) {
+        module_.AddExecutionMode(main_fn_, spv::ExecutionMode::OriginUpperLeft);
+        if (writes_depth_) {
+            module_.AddExecutionMode(main_fn_, spv::ExecutionMode::DepthReplacing);
+        }
+    }
+    if (stage_ == Stage::Compute) {
+        // The workgroup shape is dispatch state, so it is part of the module and its key.
+        module_.AddExecutionMode(main_fn_, spv::ExecutionMode::LocalSize,
+                                 compute_->num_thread[0], compute_->num_thread[1],
+                                 compute_->num_thread[2]);
+    }
+    out = module_.Assemble();
+    return true;
+}
+
+} // namespace GcnV2::Spirv
+
+#include "shader/v2/spirv/spirv.h"
+
+namespace GcnV2::Spirv {
+
+bool Generate(const Ir::Program& program, const Cfg::Program& cfg,
+              const Cfg::Dominators& dominators, const Cfg::Tree& tree, const Plan::Plan& plan,
+              Stage stage, std::vector<u32>& out, Error* error,
+              const VertexExportMap* exports, u32 subgroup_size, const ComputeInfo* compute,
+              const GeometryInfo* geometry, const TessellationInfo* tess,
+              u32 user_data_binding, const VertexStageInfo* vertex,
+              const FragmentStageInfo* fragment, u32 user_data_mask, bool user_data_vertex,
+              bool buffer_offsets) {
+    Builder builder{program, cfg, dominators, tree, plan, stage, exports, subgroup_size,
+                    compute, geometry, tess, user_data_binding, user_data_mask,
+                    user_data_vertex, buffer_offsets, vertex, fragment};
+    return builder.Run(out, error);
+}
+
+} // namespace GcnV2::Spirv
