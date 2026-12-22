@@ -385,10 +385,6 @@ void Lsfg::LogPrecision() {
         shader_set_name = "FP32";
         std::printf("Bloodframe: shaders FP32 SPIR-V (%s)\n", reason);
         break;
-    case BB_LSFG_SET_FP16_DXBC: // LSFG 4.0 only
-        shader_set_name = "FP16-DXBC";
-        std::printf("Bloodframe: shaders DXBC (translated), FP16 where they allow it (%s)\n", reason);
-        break;
     case BB_LSFG_SET_MAKO_EXPERIMENTAL:
         shader_set_name = "MAKO-FG";
         std::printf("Bloodframe: MAKO-FG V1.24 blend, Bloodframe motion (%s)\n", reason);

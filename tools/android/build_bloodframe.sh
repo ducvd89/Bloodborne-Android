@@ -17,7 +17,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 . tools/android/host.sh
 BLOODFRAME_REPO=https://github.com/ducvd89/bloodframe.git
-BLOODFRAME_COMMIT=08318e1acf88821b2f0d7b98ffb34223b5f7b465
+BLOODFRAME_COMMIT=2eff8c871a7dadc59dc42afd2ebaac9b6c4def79
 root=$PWD/.local-deps/android
 src=$root/src/bloodframe
 ndk=${BB_NDK:-$root/sdk/ndk/29.0.14206865}

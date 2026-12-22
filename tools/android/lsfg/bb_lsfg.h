@@ -35,8 +35,8 @@ typedef struct BbLsfgConfig {
     int32_t fp16;                    ///< 1: the half-precision SPIR-V set of the Lossless.dll when it and the
                                      ///< GPU have it; else (and for 0) its full-precision SPIR-V set; the
                                      ///< DXBC set translated only as the last resort. bb_lsfg_shader_set
-                                     ///< says which runs and why. LSFG 4.0: 1 translates its DXBC to
-                                     ///< half precision where the shaders allow it and the GPU can.
+                                     ///< says which runs and why. LSFG 4.0 ignores it: the dll has its
+                                     ///< shaders only as DXBC, which run in full precision.
 } BbLsfgConfig;
 
 // Bloodframe 2.0 opt-in initialization. The original config layout and init symbol are unchanged.
@@ -108,11 +108,11 @@ BB_LSFG_API void bb_lsfg_shutdown(void);
 BB_LSFG_API int bb_lsfg_shader_set(char* reason, size_t len);
 #define BB_LSFG_SET_FP16_SPIRV 0 ///< the Lossless.dll's half-precision SPIR-V (needs shaderFloat16)
 #define BB_LSFG_SET_FP32_SPIRV 1 ///< the Lossless.dll's full-precision SPIR-V
-#define BB_LSFG_SET_FP32_DXBC 2  ///< the dll's DXBC translated to SPIR-V by the library (the last resort)
+#define BB_LSFG_SET_FP32_DXBC 2  ///< the dll's DXBC translated to SPIR-V by the library (the last resort;
+                                 ///< for LSFG 4.0 the only set)
 #define BB_LSFG_SET_MAKO_EXPERIMENTAL 3 ///< released MAKO-FG blend with Bloodframe's independent motion estimation
-#define BB_LSFG_SET_FP16_DXBC 4  ///< LSFG 4.0 only: its DXBC translated, in half precision where it allows that
 
-/// The precision the session runs: 1 half (an FP16 set), 0 full (an FP32 set); `reason`
+/// The precision the session runs: 1 half (FP16 SPIR-V), 0 full (either full-precision set); `reason`
 /// as for bb_lsfg_shader_set. Kept for hosts that only ask for the precision.
 /// Experimental MAKO: 1 when Bloodframe's analysis passes run FP16; its blend is FP32 either way.
 BB_LSFG_API int bb_lsfg_precision(char* reason, size_t len);

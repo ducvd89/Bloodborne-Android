@@ -158,7 +158,7 @@ final class FrameGenDialog {
         final LinearLayout lsfg4Box=new LinearLayout(activity); lsfg4Box.setOrientation(LinearLayout.VERTICAL);
         lsfg4Box.setPadding(dp(32),0,0,dp(4)); box.addView(lsfg4Box);
         note(lsfg4Box,"Needs the Lossless.dll of Lossless Scaling 3.3 or newer (the file above); if LSFG 4.0 cannot "
-            +"start, LSFG 3.1 runs instead. It has one model, so performance mode does not apply. 3× and 4× cost "
+            +"start, LSFG 3.1 runs instead. It has one model in full precision, so performance mode and FP16 do not apply. 3× and 4× cost "
             +"not much more than 2×.",0.7f);
 
         final RadioButton makoRadio=new RadioButton(activity); makoRadio.setText(MODEL_NAMES[2]); makoRadio.setTextSize(15);
@@ -182,8 +182,12 @@ final class FrameGenDialog {
             +"until then the game keeps its own timing.",0.7f);
 
         // The three models are one choice (the dll row between them keeps them out of a RadioGroup).
-        // LSFG 4.0 has one model: performance mode is grayed out for it (its value is kept for the others).
-        final Runnable modelOptions=() -> performance.setEnabled(!fsr && checked(multiplier)>0 && !lsfg4Radio.isChecked());
+        // LSFG 4.0 has one model, in full precision: performance mode and FP16 are grayed out for it (their values are
+        // kept for the others).
+        final Runnable modelOptions=() -> {
+            boolean on=!fsr && checked(multiplier)>0 && !lsfg4Radio.isChecked();
+            performance.setEnabled(on); half.setEnabled(on);
+        };
         final RadioButton[] models={lsfgRadio,lsfg4Radio,makoRadio};
         for (RadioButton model:models) model.setOnCheckedChangeListener((b,on) -> {
             if (on) for (RadioButton other:models) if (other!=b) other.setChecked(false);
@@ -212,7 +216,7 @@ final class FrameGenDialog {
         } else {
             final Runnable enable=() -> {
                 boolean on=checked(multiplier)>0;
-                flow.setEnabled(on); half.setEnabled(on); modelOptions.run();
+                flow.setEnabled(on); modelOptions.run();
             };
             multiplier.setOnCheckedChangeListener((g,id) -> enable.run());
             enable.run();
