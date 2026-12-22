@@ -12,11 +12,11 @@ It replaces FSR 3.1 frame generation (FSR 3.1 frame generation stays in Graphics
 
 ## LSFG 4.0 (experimental)
 
-The **Model** choice has a third entry, **Lossless Scaling (LSFG 4.0, experimental)**. It runs on the AYN Thor (Adreno 740, Turnip Gen8 V39 Patched, 1920×1080, flow 0.65-0.75), but costs much more than LSFG 3.1: a scene of about 33 game frames per second without frame generation ran at about 20 with 2x and 16 with 4x, and turning it on stops the picture for about 2 seconds. Its picture has not been compared.
+The **Model** choice has a third entry, **Lossless Scaling (LSFG 4.0, experimental)**. It runs on the AYN Thor (Adreno 740) and costs more GPU time than LSFG 3.1 in performance mode; turning it on stops the picture for about 2 seconds. Bloodframe's README has its GPU cost.
 
 - **Needs** the `Lossless.dll` of Lossless Scaling **3.3 or newer** (shader resources 401-432). The same file serves LSFG 3.1.
-- **One model:** performance mode does not apply (the app grays the switch out, the library ignores the setting). The motion search runs once per real frame and each generated frame is one pass, so Bloodframe says 3x and 4x cost little more than 2x.
-- **Shaders:** there are no SPIR-V sets, so they are translated from the dll's DXBC. With FP16 on, the parts the shaders mark as safe run in half precision (`Bloodframe: shaders DXBC (translated), FP16 where they allow it`, `FP16-DXBC` in the stats line); without `shaderFloat16`, or when the driver rejects that, all of it runs in FP32. The translation path is the one that ghosted on Adreno 830 for LSFG 3.1 (below); whether LSFG 4.0 is affected is unknown.
+- **One model, in full precision:** performance mode and FP16 do not apply (the app grays the switches out, the library ignores the settings). The motion search runs once per real frame and each generated frame is one pass, so Bloodframe says 3x and 4x cost little more than 2x.
+- **Shaders:** there are no SPIR-V sets, so they are translated from the dll's DXBC. They run in FP32 (`FP32-DXBC` in the stats line): in half precision, which app version 2.5.0 used, the large ones took two to three times longer on the Adreno 740. The translation path is the one that ghosted on Adreno 830 for LSFG 3.1 (below); whether LSFG 4.0 is affected is unknown.
 - **Flow scale** times the frame's shorter side must be at least 17 pixels, which every size the game renders satisfies.
 - **Fallback:** when it cannot start (an older dll, an older `libbloodframe.so`, a driver that refuses its shaders or cannot run it), LSFG 3.1 runs until the game restarts, with one log line: `LSFG: LSFG 4.0 could not start (reason): LSFG 3.1 runs until the game restarts (the setting is kept)`. The saved setting is not changed; the app's menu row still names LSFG 4.0. After putting a newer dll in place, restart the game.
 
