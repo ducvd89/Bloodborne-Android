@@ -927,6 +927,13 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
     }
     for (const Basic basic : {Basic::Bool, Basic::U16, Basic::I16, Basic::U32, Basic::I32,
                               Basic::U64, Basic::I64, Basic::F16, Basic::F32, Basic::F64}) {
+        // bbport Android: Adreno has no shaderFloat64. Declare a double only for a program
+        // that computes with one (upstream declares every type in every module).
+        if (basic == Basic::F64 && std::ranges::none_of(program_.values, [](const auto& value) {
+                return value.type == Ir::Type::F64;
+            })) {
+            continue;
+        }
         Undef(T(basic));
     }
     if (!CollectControl(tree_.root)) {

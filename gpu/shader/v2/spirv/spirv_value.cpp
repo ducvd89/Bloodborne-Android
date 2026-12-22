@@ -142,7 +142,7 @@ Sirit::Id Builder::ConstInt(Sirit::Id type, u64 bits) {
     if (type.value == T(Basic::Bool).value) {
         id = bits != 0 ? module_.ConstantTrue(type) : module_.ConstantFalse(type);
     } else if (type.value == T(Basic::U64).value || type.value == T(Basic::I64).value ||
-               type.value == T(Basic::F64).value) {
+               IsDeclared(type, Basic::F64)) {
         id = module_.Constant(type, std::uint64_t(bits));
     } else {
         // A 32-bit integer, a half, or a float: the literal is the raw word.
@@ -286,6 +286,11 @@ Sirit::Id Builder::NoteType(Sirit::Id value, Sirit::Id type) {
     return value;
 }
 
+bool Builder::IsDeclared(Sirit::Id type, Basic basic) const {
+    const auto it = basic_types_.find(u32(basic));
+    return it != basic_types_.end() && it->second.value == type.value;
+}
+
 u32 Builder::BasicWidth(Sirit::Id type) const {
     for (u32 i = 0; i <= u32(Basic::F64); ++i) {
         const auto it = basic_types_.find(i);
@@ -323,7 +328,7 @@ Sirit::Id Builder::As(Sirit::Id value, Sirit::Id type) {
         Sirit::Id one = ConstInt(type, 1);
         if (type.value == T(Basic::F32).value) {
             one = ConstF32(1.0f);
-        } else if (type.value == T(Basic::F64).value) {
+        } else if (IsDeclared(type, Basic::F64)) {
             one = ConstInt(type, std::bit_cast<u64>(1.0));
         } else if (type.value == T(Basic::F16).value) {
             one = ConstInt(type, 0x3c00u);

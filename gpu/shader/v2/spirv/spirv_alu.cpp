@@ -597,7 +597,7 @@ bool Builder::EmitAluFloat(const Ir::Inst& inst, std::span<const u32> args, Siri
         case Ir::Op::FRcp: {
             // ConstInt is a raw word: the integer literal 1 as a float is the smallest
             // denormal, not 1.0, and every reciprocal of a normal value would be zero.
-            const Sirit::Id one = type.value == T(Basic::F64).value
+            const Sirit::Id one = IsDeclared(type, Basic::F64)
                                       ? ConstInt(type, std::bit_cast<u64>(1.0))
                                       : ConstF32(1.0f);
             return set(module_.OpFDiv(type, one, x));

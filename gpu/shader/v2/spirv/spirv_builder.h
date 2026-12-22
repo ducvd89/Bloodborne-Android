@@ -340,6 +340,8 @@ private:
     Sirit::Id As(Sirit::Id value, Sirit::Id type);
     Sirit::Id NoteType(Sirit::Id value, Sirit::Id type);
     Sirit::Id SpvTypeOf(Sirit::Id value) const;
+    /// The type is `basic`, without declaring `basic` (bbport: see spirv_generate.cpp).
+    [[nodiscard]] bool IsDeclared(Sirit::Id type, Basic basic) const;
     u32 BasicWidth(Sirit::Id type) const;
     Sirit::Id AsU32(Sirit::Id value);
     Sirit::Id AsI32(Sirit::Id value);
