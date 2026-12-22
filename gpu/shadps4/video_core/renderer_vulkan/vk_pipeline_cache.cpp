@@ -42,6 +42,8 @@
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_gpl_precompile.h"
+#include "video_core/renderer_vulkan/vk_shader_v2_shadow.h"
+#include "video_core/renderer_vulkan/vk_shader_v2_state.h"
 #include "bbport_display.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
@@ -2011,6 +2013,11 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
+    // bbport BB_SHADER_V2=shadow (upstream 0.8): the same program through translator v2, whose
+    // module is validated and dropped. Off (the default): one cached flag test per compile.
+    if (ShaderV2Shadow::Enabled()) {
+        TryShaderV2Shadow(info, runtime_info, code);
+    }
 
     vk::ShaderModule module;
 
@@ -2035,6 +2042,40 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
                                  patch ? *patch : std::span<const u32>{}, is_patched);
     }
     return module;
+}
+
+void PipelineCache::TryShaderV2Shadow(const Shader::Info& info,
+                                      const Shader::RuntimeInfo& runtime_info,
+                                      std::span<const u32> code) {
+    ShaderV2Shadow::StageState state;
+    GcnV2::Spirv::VertexStageInfo vertex;
+    GcnV2::Spirv::FragmentStageInfo fragment;
+    if (info.hw_stage == HwStage::Vertex) {
+        if (ShaderV2::BuildVertexStageInfo(
+                info, runtime_info, profile,
+                ShaderV2Shadow::ExportMapFromRuntimeInfo(runtime_info), vertex, state.refusal)) {
+            state.vertex = &vertex;
+            state.hash = ShaderV2::VertexStageHash(vertex);
+        }
+    } else if (info.hw_stage == HwStage::Fragment) {
+        if (ShaderV2::BuildFragmentStageInfo(info, runtime_info, profile, fragment,
+                                             state.refusal)) {
+            state.fragment = &fragment;
+            state.hash = ShaderV2::FragmentStageHash(fragment);
+        }
+    }
+    const auto ops = instance.SubgroupSupportedStages();
+    ShaderV2Shadow::Try(
+        info.pgm_hash, runtime_info, code, state,
+        {
+            .min_subgroup_size = instance.MinSubgroupSize(),
+            .max_subgroup_size = instance.MaxSubgroupSize(),
+            .vertex_size64 = instance.IsSubgroupSize64Supported(vk::ShaderStageFlagBits::eVertex),
+            .fragment_size64 =
+                instance.IsSubgroupSize64Supported(vk::ShaderStageFlagBits::eFragment),
+            .vertex_subgroup_ops = bool(ops & vk::ShaderStageFlagBits::eVertex),
+            .fragment_subgroup_ops = bool(ops & vk::ShaderStageFlagBits::eFragment),
+        });
 }
 
 PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage hw_stage,
