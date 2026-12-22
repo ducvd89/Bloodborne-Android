@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cmath>
 #include <map>
+#include <set>
 
 #include "../gpu/shim/bbport_frame_rate.cpp"
 #include "../gpu/shim/bbport_display.cpp"
@@ -17,6 +18,7 @@
 static std::map<std::uint64_t, std::pair<GuestHookEx, void*>> g_slots;
 static std::vector<std::vector<std::uint64_t>> g_guest_calls;
 static std::uint64_t g_guest_call_fn;
+static std::set<std::uint64_t> g_no_slot; // sites the fake library has no hook slot at
 extern "C" {
 void guest_cpu_code(uintptr_t, size_t) {}
 uintptr_t guest_cpu_host_function(void* fn) { return uintptr_t(fn); }
@@ -25,10 +27,12 @@ uint64_t guest_cpu_call(uintptr_t fn, unsigned count, const uint64_t* args) {
     g_guest_calls.emplace_back(args, args + count);
     return 0;
 }
-int guest_cpu_has_hook_slot(uintptr_t) { return 1; }
+int guest_cpu_has_hook_slot(uintptr_t address) { return !g_no_slot.count(address); }
 int guest_cpu_hook_slot(uintptr_t address, size_t, GuestHookEx fn, void* context) { g_slots[address] = {fn, context}; return 1; }
 int runtime_memory_is_mapped(uintptr_t, uint64_t) { return 0; }
+uint64_t runtime_disabled_optimizations = 0, runtime_experiment_bits = 0; // bbport_toggles.h
 }
+void BbCheats::OnFrame() {}
 bool BbSubmitFxInitZero(std::uint64_t, std::uint32_t) { return false; }
 
 using BbFrameRate::live;
@@ -92,6 +96,97 @@ int main() {
         assert(BbFrameRate::FixedStepSlot(reinterpret_cast<void*>(std::intptr_t(-0x48)), &r) == GUEST_HOOK_JUMP && r.rip == base + 0x17f9b71 + 7);
         std::memcpy(&dt, frame + 0x60 - 0x48, 4);
         assert(dt == 0.02f);
+    }
+
+    // ---- Frame rate: the redirects that depend on the library's catalog, as the bytes the catalog's variants were built from ----
+    {
+        using namespace BbFrameRate;
+        struct Site { std::uint64_t at, constant; unsigned char op; std::uint32_t old_bytes, new_bytes; };
+        // Old: variants/patchers.txt of Rebuild Tool 1.3.0 (little-endian words; 0: not written).
+        const Site sites[] = {
+            {0x1f77d4a, 0x4929170, 0x05, 0x0375c1ee, 0},          {0x2313d8d, 0x4929e70, 0x25, 0, 0x033c01e3},
+            {0x2313dad, 0x4929e70, 0x05, 0x033c018b, 0x033c01c3}, {0x2313db7, 0x4929e74, 0x05, 0x033c0181, 0x033c01b9},
+            {0x2315d71, 0x4929e74, 0x25, 0x033be1c7, 0x033be1ff},
+        };
+        for (const bool steady : {false, true}) {
+            for (const Site& site : sites) {
+                unsigned char code[8] = {0xc5, 0xfa, 0x10, site.op};
+                const std::int32_t disp = std::int32_t(site.constant - (site.at + 8));
+                std::memcpy(code + 4, &disp, 4);
+                std::memcpy(image + site.at, code, 8);
+            }
+            committing = true;
+            assert(ForEachRedirect(steady, [&](const Redirect& r) {
+                for (const Site& site : sites) {
+                    if (site.at == r.site) return RedirectOperand(r);
+                }
+                return true;
+            }));
+            committing = false;
+            for (const Site& site : sites) {
+                std::uint32_t got;
+                std::memcpy(&got, image + site.at + 4, 4);
+                const std::uint32_t untouched = std::uint32_t(site.constant - (site.at + 8));
+                const std::uint32_t want = steady ? site.new_bytes : site.old_bytes;
+                assert(got == (want ? want : untouched));
+            }
+        }
+        // A library with none of the three sites is an old one; any of them means the new catalog.
+        assert(LibraryHasSteadySites());
+        g_no_slot = {base + ClothTimeSite, base + ClothDampingSite};
+        assert(LibraryHasSteadySites());
+        g_no_slot.insert(base + EffectSite);
+        assert(!LibraryHasSteadySites());
+        g_slots.clear();
+        HookSteadyTiming(false);
+        assert(g_slots.empty() && !cloth_steady);
+        g_no_slot.clear();
+
+        // The cloth's time: xmm0 x cloth_time / dt, the store runs after.
+        live->dt = 0.01f;
+        live->cloth_time = 0.012f;
+        float x = 0.5f * 0.01f; // the game's time scale kept
+        GuestRegsEx r = Regs();
+        std::memcpy(r.ymm[0], &x, 4);
+        assert(ClothTimeSlot(nullptr, &r) == GUEST_HOOK_CONTINUE);
+        std::memcpy(&x, r.ymm[0], 4);
+        assert(std::abs(x - 0.006f) < 1e-7f);
+        // The damping: per second as at 60 FPS, x the step's change on the first step of the two callers.
+        live->cloth_time = 1.0f / 120.0f;
+        live->cloth_ratio = 1.05f;
+        alignas(16) unsigned char set[0x120] = {}, stack[0x60] = {};
+        const float d = 0.98f;
+        std::memcpy(set + 0x10c, &d, 4);
+        const std::uint64_t rbp = reinterpret_cast<std::uint64_t>(stack + 0x40);
+        for (const auto& [ret, offset] : {std::pair<std::uint64_t, int>{0x76ec70, -0x18}, {0x76ee10, -0x20}, {0x123456, -0x18}}) {
+            for (const std::int32_t step : {0, 1}) {
+                const std::uint64_t address = base + ret;
+                std::memcpy(stack + 0x48, &address, 8);
+                std::memcpy(stack + 0x40 + offset, &step, 4);
+                r = Regs();
+                std::memset(r.ymm[0], 0xff, 32);
+                r.gpr[GUEST_R13] = reinterpret_cast<std::uint64_t>(set);
+                r.gpr[GUEST_RBP] = rbp;
+                assert(ClothDampingSlot(nullptr, &r) == GUEST_HOOK_JUMP && r.rip == base + 0x773e80);
+                const float want = std::sqrt(d) * (step == 0 && ret != 0x123456 ? 1.05f : 1.0f);
+                for (int k = 0; k < 4; ++k) {
+                    float got;
+                    std::memcpy(&got, r.ymm[0] + 4 * k, 4);
+                    assert(std::abs(got - want) < 1e-6f);
+                }
+                for (int k = 16; k < 32; ++k) assert(r.ymm[0][k] == 0);
+            }
+        }
+        // The effects: a whole step goes to the call, none skips it.
+        effect_step = 1.0f / 60.0f;
+        r = Regs();
+        std::memset(r.ymm[0], 0xff, 32);
+        assert(EffectStepSlot(nullptr, &r) == GUEST_HOOK_JUMP && r.rip == base + 0x1f77d52);
+        std::memcpy(&x, r.ymm[0], 4);
+        assert(x == 1.0f / 60.0f && r.ymm[0][4] == 0 && r.ymm[0][31] == 0);
+        effect_step = 0.0f;
+        r = Regs();
+        assert(EffectStepSlot(nullptr, &r) == GUEST_HOOK_JUMP && r.rip == base + 0x1f77d54);
     }
 
     // ---- Guards ----
