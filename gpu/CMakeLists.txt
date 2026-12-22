@@ -255,6 +255,10 @@ add_executable(cp-fastpath-test EXCLUDE_FROM_ALL ../tests/test_cp_fastpath.cpp
 target_compile_options(cp-fastpath-test PRIVATE -UNDEBUG)
 target_include_directories(cp-fastpath-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(cp-fastpath-test PRIVATE fmt::fmt Boost::headers)
+# A refused GPU allocation: the retries and their timing (tests/test_vram_retry.cpp).
+add_executable(vram-retry-test EXCLUDE_FROM_ALL ../tests/test_vram_retry.cpp)
+target_compile_options(vram-retry-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(vram-retry-test PRIVATE shadps4)
 add_executable(settings-test EXCLUDE_FROM_ALL ../tests/test_settings.cpp shim/bbport_settings.cpp)
 target_compile_options(settings-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(settings-test PRIVATE .. shim)

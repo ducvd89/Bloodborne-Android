@@ -10,6 +10,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "video_core/buffer_cache/vram_pressure.h"
 #include "bbport_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "bbport_guest_memory.h"
@@ -181,8 +182,9 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 
         const VkBufferCreateInfo buffer_ci_unsafe = static_cast<VkBufferCreateInfo>(buffer_ci);
         VkBuffer unsafe_buffer{};
-        VkResult result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
-                                          &allocation, out_alloc_info);
+        VkResult result = VramPressure::CreateBuffer(
+            allocator, buffer_ci_unsafe, alloc_ci, mem_type == MemoryType::DeviceLocal,
+            &unsafe_buffer, &allocation, out_alloc_info);
         ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer with error {}",
                    vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};
@@ -224,6 +226,23 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             allocated = device.allocateMemory(&allocate_info, nullptr, &memory);
             if (allocated != vk::Result::eSuccess) {
                 memory = VK_NULL_HANDLE;
+            }
+        }
+        if (!memory && VramPressure::FallbackEnabled()) {
+            // bbport: what was evicted goes first, then every type once more.
+            VramPressure::NoteOutOfMemory();
+            if (VramPressure::Reclaim()) {
+                for (u32 i = 0; i < candidate_count && !memory; ++i) {
+                    const vk::MemoryAllocateInfo allocate_info{
+                        .pNext = with_bda ? &flags_info : nullptr,
+                        .allocationSize = reqs.size,
+                        .memoryTypeIndex = candidates[i],
+                    };
+                    allocated = device.allocateMemory(&allocate_info, nullptr, &memory);
+                    if (allocated != vk::Result::eSuccess) {
+                        memory = VK_NULL_HANDLE;
+                    }
+                }
             }
         }
         ASSERT_MSG(memory, "Out of memory for a {} MiB buffer cache arena ({} memory types tried): {}",

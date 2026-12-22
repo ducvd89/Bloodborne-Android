@@ -1423,6 +1423,46 @@ void Scheduler::NoteSubmission(u64 tick, const SubmitInfo& info, vk::Result resu
     }
 }
 
+namespace {
+/// bbport: this thread is running a pending operation: an allocation in it must not reclaim.
+thread_local bool in_pending_op = false;
+struct PendingOpScope {
+    const bool outer = std::exchange(in_pending_op, true);
+    ~PendingOpScope() {
+        in_pending_op = outer;
+    }
+};
+} // namespace
+
+bool Scheduler::ReclaimFinished() {
+    if (in_pending_op) {
+        return false;
+    }
+    // Only what is submitted: the current tick may be taken and not sent yet (on_submit).
+    if (const u64 sent = submitted_tick.load(std::memory_order_acquire); sent != 0) {
+        Wait(sent);
+    }
+    std::unique_lock lk(pending_ops_mutex);
+    work_semaphore.Refresh();
+    bool freed = false;
+    for (std::size_t i = 0; i < pending_ops.size();) {
+        if (!work_semaphore.IsFree(pending_ops[i].gpu_tick)) {
+            break; // ticks only grow along the queue
+        }
+        if (!pending_ops[i].destroy_only) {
+            ++i;
+            continue;
+        }
+        auto destroy = std::move(pending_ops[i].callback);
+        pending_ops.erase(pending_ops.begin() + i);
+        num_pending_ops.fetch_sub(1, std::memory_order_release);
+        const PendingOpScope scope;
+        destroy();
+        freed = true;
+    }
+    return freed;
+}
+
 void Scheduler::PopPendingOperations() {
     if (num_pending_ops.load(std::memory_order_acquire) == 0) {
         return; // every draw comes here
@@ -1441,8 +1481,9 @@ void Scheduler::PopPendingOperations() {
         work_semaphore.Refresh();
     }
     while (!pending_ops.empty() && work_semaphore.IsFree(pending_ops.front().gpu_tick)) {
+        const PendingOpScope scope;
         pending_ops.front().callback();
-        pending_ops.pop();
+        pending_ops.pop_front();
         num_pending_ops.fetch_sub(1, std::memory_order_release);
     }
 }

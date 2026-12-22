@@ -19,6 +19,7 @@
 #include "common/scope_exit.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "video_core/buffer_cache/vram_pressure.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -1463,6 +1464,11 @@ void TextureCache::GarbageCollectImages() {
                 critical_gc_memory = budget / 100 * 95;
             }
         }
+        // bbport: an allocation was refused a moment ago (vram_pressure.h), whatever the marks
+        // say: this pass, the safe point for it, evicts as under memory pressure.
+        if (VramPressure::RecentlyExhausted()) {
+            total_used_memory = std::max<u64>(total_used_memory, pressure_gc_memory);
+        }
     }
     BbStats::gc_used_bytes.store(total_used_memory, std::memory_order_relaxed);
     BbStats::gc_trigger_bytes.store(trigger_gc_memory, std::memory_order_relaxed);
@@ -1709,8 +1715,9 @@ void TextureCache::DeleteImage(ImageId image_id) {
         }
     }
 
-    // Reclaim image and any image views it references.
-    scheduler.DeferOperation([this, image_id] {
+    // Reclaim image and any image views it references. A plain destroy: an allocation short of
+    // memory may run it early (Scheduler::ReclaimFinished).
+    scheduler.DeferDestroy([this, image_id] {
         Image& image = slot_images[image_id];
         for (auto& backing : image.backing_images) {
             for (const ImageViewId image_view_id : backing.image_view_ids) {

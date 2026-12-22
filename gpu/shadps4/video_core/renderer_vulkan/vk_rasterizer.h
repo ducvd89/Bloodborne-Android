@@ -220,6 +220,8 @@ public:
     bool PortableGpuLabels() const;
     /// One line at start: who writes the end-of-pipe labels.
     void ReportLabelPath() const;
+    /// bbport: VramPressure's reclaim hook: frees evicted textures where this thread may.
+    static bool ReclaimMemory(void* rasterizer);
     /// bbport: a ZPASS_DONE event (the game's occlusion query) at `address` for `pairs` depth
     /// blocks, in stream order (vk_occlusion.h). False when it is left to the caller (the old
     /// memory model).

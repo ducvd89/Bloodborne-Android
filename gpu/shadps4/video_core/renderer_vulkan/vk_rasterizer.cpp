@@ -7,6 +7,7 @@
 #include <set>
 #include <unordered_set>
 #include <xxhash.h>
+#include "video_core/buffer_cache/vram_pressure.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "bbport_timeline.h"
 #include "bbport_sections.h"
@@ -109,9 +110,22 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     });
     // After the buffer cache: its probes decide whether guest memory is used in place.
     ReportLabelPath();
+    VideoCore::VramPressure::SetReclaim(&ReclaimMemory, this);
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+    VideoCore::VramPressure::SetReclaim(nullptr, nullptr);
+}
+
+bool Rasterizer::ReclaimMemory(void* rasterizer) {
+    auto& self = *static_cast<Rasterizer*>(rasterizer);
+    // Pending operations run on the thread that records (as PublishSignals): the draw recording
+    // thread, or the GPU command thread while that one is idle.
+    if (!(DrawPipe::OnStageB() || (self.OnStageA() && self.DrawPipeIdle()))) {
+        return false;
+    }
+    return self.scheduler.ReclaimFinished();
+}
 
 bool Rasterizer::HonestLabels() {
     static const bool on = [] {
