@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_shader_v2_compute.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace AmdGpu {
@@ -376,6 +377,9 @@ private:
                   const IndirectDraw* indirect = nullptr);
     /// Everything of a direct dispatch after the pipeline selection (GPU thread or stage B).
     void DispatchRecord(const ComputePipeline* pipeline);
+    /// bbport BB_SHADER_V2=on: the v2 pipeline and descriptors of the dispatch just bound, or
+    /// null to run `pipeline` as bound.
+    ShaderV2Compute::Bound* PrepareV2Dispatch(const ComputePipeline* pipeline);
     /// The compute registers of the dispatch being recorded.
     const AmdGpu::ComputeProgram& CsRegs() const;
     static void RunDrawPacket(void* rasterizer, const u8* packet, u32 size);
@@ -515,6 +519,7 @@ private:
 
     u32 set_write_index{};
     Pipeline::DescriptorWrites set_writes;
+    std::unique_ptr<ShaderV2Compute> v2_compute;
     Shader::PushData push_data;
 
     // bbport: bindings point at their description instead of copying it (a hot spot): into

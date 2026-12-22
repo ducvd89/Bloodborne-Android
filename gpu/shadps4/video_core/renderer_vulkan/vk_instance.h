@@ -446,6 +446,17 @@ public:
         return vk11_props.subgroupSize;
     }
 
+    /// bbport BB_SHADER_V2: the subgroup properties its shadow mode reports.
+    u32 MinSubgroupSize() const {
+        return vk13_props.minSubgroupSize;
+    }
+    u32 MaxSubgroupSize() const {
+        return vk13_props.maxSubgroupSize;
+    }
+    vk::ShaderStageFlags SubgroupSupportedStages() const {
+        return vk11_props.subgroupSupportedStages;
+    }
+
     /// Returns the maximum size of compute shared memory.
     u32 MaxComputeSharedMemorySize() const {
         return properties.limits.maxComputeSharedMemorySize;

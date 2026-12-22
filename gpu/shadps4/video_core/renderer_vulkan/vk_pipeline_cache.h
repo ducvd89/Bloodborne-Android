@@ -177,6 +177,11 @@ public:
     static std::string GetShaderName(Shader::HwStage stage, u64 hash,
                                      std::optional<size_t> perm = {});
 
+    /// bbport: for the pipelines the rasterizer builds itself (vk_shader_v2_compute.h).
+    DescriptorHeap& GetDescriptorHeap() {
+        return desc_heap;
+    }
+
     auto& GetProfile() const {
         return profile;
     }
@@ -245,6 +250,10 @@ private:
     vk::ShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                    const std::span<const u32>& code, size_t perm_idx,
                                    Shader::Backend::Bindings& binding);
+    /// bbport BB_SHADER_V2=shadow (vk_shader_v2_shadow.h): the compiled program through
+    /// translator v2; the result is dropped.
+    void TryShaderV2Shadow(const Shader::Info& info, const Shader::RuntimeInfo& runtime_info,
+                           std::span<const u32> code);
     const Shader::RuntimeInfo& BuildRuntimeInfo(PipelineSelection& sel, Shader::HwStage stage,
                                                 Shader::SwStage l_stage);
 

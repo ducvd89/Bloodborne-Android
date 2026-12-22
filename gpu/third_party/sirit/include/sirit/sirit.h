@@ -210,6 +210,18 @@ public:
     /// Returns a numeric scalar constant.
     Id Constant(Id result_type, const Literal& literal);
 
+    /// Returns a numeric scalar specialization constant.
+    Id SpecConstant(Id result_type, const Literal& literal);
+
+    /// Returns a true scalar specialization constant.
+    Id SpecConstantTrue(Id result_type);
+
+    /// Returns a false scalar specialization constant.
+    Id SpecConstantFalse(Id result_type);
+
+    /// Returns a composite specialization constant.
+    Id SpecConstantComposite(Id result_type, std::span<const Id> constituents);
+
     /// Returns a numeric scalar constant.
     Id ConstantComposite(Id result_type, std::span<const Id> constituents);
 
@@ -335,6 +347,12 @@ public:
 
     /// Assign a Result <id> to a string for use by other debug instructions.
     Id String(std::string_view string);
+
+    /// Add the module's source-language description. `source_language` and `language_version`
+    /// are what the producing frontend wrote; `file` names the OpString holding the source or
+    /// the module's stable name, and `source` is the optional text that follows it.
+    Id Source(spv::SourceLanguage source_language, Literal language_version,
+              std::optional<Id> file = std::nullopt, std::string_view source = {});
 
     /// Add source-level location information
     Id OpLine(Id file, Literal line, Literal column);
@@ -1501,8 +1519,10 @@ public:
     /// Returns the value of the input <interpolant> without any interpolation, i.e. the raw output value of previous shader stage.
     Id OpInterpolateAtVertexAMD(Id result_type, Id interpolant, Id vertex_index);
 
-private:
+    /// Imports GLSL.std.450 (once) and returns the id for OpExtInst.
     Id GetGLSLstd450();
+
+private:
     Id GetNonSemanticDebugPrintf();
     Id GetAmdGcnShader();
     Id GetAmdShaderTrinaryMinMax();

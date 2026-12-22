@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
 
@@ -49,6 +51,16 @@ public:
                     ComputePipelineKey compute_key, const Shader::Info& info,
                     vk::ShaderModule module, SerializationSupport& sdata, bool preloading);
     ~ComputePipeline();
+
+    /// The permutation's key: program and the draw state its module depends on.
+    u64 Key() const noexcept {
+        return compute_key.value;
+    }
+
+    /// bbport BB_SHADER_V2=on: a copy of the program's code, taken on the thread that selects the
+    /// pipeline before the first dispatch is handed to the recording thread (which translates
+    /// it). Empty otherwise.
+    mutable std::vector<u32> v2_code;
 
 private:
     ComputePipelineKey compute_key;

@@ -14,3 +14,11 @@ clause permits. Files keep their own copyright and license notices.
 No game code or data is part of this project.
 
 Third-party components and their notices: tools/android/frontend/THIRD_PARTY_LICENSES.txt.
+
+The v2 shader translator (gpu/shader/v2, gpu/shader/abi_v2) is bbport's own code, taken from
+bbport's testing branch (0.8-pre1; file headers: GPL-3.0-or-later, under ADDITIONAL_TERMS.md). It
+uses bbport's own GCN ISA table (gpu/shader/v2_compat/gcn/isa_table.inc); no Mesa ACO tables are
+copied, so no MIT notice is added for it. gpu/shader/v2_compat/shim/bbport_contributors.* is
+upstream's contributor attribution table, unmodified; the translator's output depends on it being
+intact. The shader scanner in tools/shader_scan is bbport's as well. Changed here: gpu/shader/v2/spirv
+declares a double type only for programs that use one (Adreno has no shaderFloat64).

@@ -91,6 +91,10 @@ struct MotionVectors {
     static inline u64 positions_address = 0;
     static constexpr u32 FlagStore = 1;
     static constexpr u32 FlagLoad = 2;
+    /// Upstream 0.8's per-instance table, named by translator v2's motion code; that code is not
+    /// used here (a v2 module never writes motion vectors).
+    static constexpr u32 FlagInstanceTable = 4;
+    static constexpr u64 TableOffset = u64(1 + 4 * 8192) * 32;
 };
 
 struct HwLocalRuntimeInfo {
