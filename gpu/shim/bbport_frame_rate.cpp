@@ -23,7 +23,14 @@
 // bbgpu_frame_hooks_installed() is false and the launcher's fallback patches are applied); the step's
 // upper bound is configurable (BB_FRAME_DT_MAX_FPS: 30 as upstream, 20 keeps the game's speed
 // down to 20 FPS).
+//
+// Steady cloth, plant and effect timing above 30 FPS (upstream 0.8, 2d754c6; native hook slots only, and a libbbaot.so whose
+// catalog has the sites: with an older one everything here is as it was). Each on by default, 0 restores the frame's time:
+//   BB_CLOTH_TIME     the cloth and the plants step by a time that follows the frame's at most 5 % a frame, never above 1/30 s.
+//   BB_CLOTH_DAMPING  the cloth's Verlet damping per second as at 60 FPS above 60 FPS, the motion scaled by the step's change.
+//   BB_EFFECT_TIME    the effects step in whole 1/60 s steps (their particles stop expiring below that).
 #include "common/types.h"
+#include "bbport_cloth_time.h"
 #include "bbport_frame_rate.h"
 #include "bbport_cheats.h"
 #include "bbport_guest_code.h"
@@ -83,9 +90,15 @@ struct alignas(64) Live {
     float step_up = 0.1f;             ///< +0.1 per 30 FPS frame
     float decay08 = 0.8f;             ///< 0.8 per 30 FPS frame
     float cloth = 1.0f;               ///< cloth constraints' stiffness
+    float cloth_time = Frame30;       ///< the cloth's and plants' steady step (dt without the cloth's time hook)
+    float cloth_ratio = 1.0f;         ///< its change from the previous frame (time-corrected Verlet)
 };
 Live* live = nullptr;
 bool cloth_hooked = false; ///< ClothStiffnessFactor replaces Havok's factor (the slot at 0x1167a80)
+bool cloth_steady = false; ///< the cloth update's time store is hooked (the slot at 0x76e384)
+float effect_step = Frame30; ///< the effects' step this frame (the slot at 0x1f77d4a)
+/// BB_EFFECT_TIME=0: the effects step by the frame's time.
+bool effect_steps = true;
 
 /// The pacer at the main loop's step (rdi: it): this frame's values. `frames` below is the frame's
 /// length in the game's 30 FPS frames: up to 30 * longest_frame (1.5 with a 20 FPS bound).
@@ -114,6 +127,18 @@ void PS4_SYSV_ABI FrameStep(u64 pacer) {
     live->step_down = -0.1f * frames;
     live->step_up = 0.1f * frames;
     live->decay08 = std::pow(0.8f, frames);
+    if (cloth_steady) {
+        static BbClothTime::Steady steady;
+        steady.Next(dt);
+        live->cloth_time = steady.time;
+        live->cloth_ratio = steady.ratio;
+    } else {
+        live->cloth_time = dt;
+        live->cloth_ratio = 1.0f;
+    }
+    // Accumulated here, once a frame, not at the effects' site: the rest then stays right however often the site runs.
+    static BbClothTime::Accumulator effects;
+    effect_step = effect_steps ? effects.Next(dt) : dt;
     // The cloth setups' range checks of Stiffness, Rigid Factor and Allowed Compression (0x80d800
     // only warns) and a few uses of 1.0 next to them. With the stiffness factor hook (cloth_hooked,
     // ClothStiffnessFactor) the cloth follows the frame rate there and these stay the game's 1.0.
@@ -154,12 +179,8 @@ constexpr Redirect Redirects[] = {
     {0x18bc4f7, 0x4927c4c, LIVE(dt)},  // an update by one frame (twice)
     {0x18bc50d, 0x4927c4c, LIVE(dt)},
     {0x1dbc308, 0x4928e98, LIVE(dt)},  // frames counted at one frame's time
-    {0x1f77d4a, 0x4929170, LIVE(dt)},  // an update by one frame (0 after a reset)
     {0x227784b, 0x4929b80, LIVE(dt)},  // timers advanced by one frame (0xebbda0)
     {0x2277892, 0x4929b80, LIVE(dt)},
-    {0x2313dad, 0x4929e70, LIVE(dt)},  // a simulation step: 1/60 in the game's 60 Hz mode,
-    {0x2313db7, 0x4929e74, LIVE(dt)},  // 1/30 otherwise
-    {0x2315d71, 0x4929e74, LIVE(dt)},
     // Body parts the physics moves (0x1515ec0, each part every frame): their timers advanced by the
     // step they are given (0x180df90 at +0xf0, 0x1811650 at +0xd0), 1/30 s; not in the patches.
     {0x1515fab, 0x4926364, LIVE(dt)},
@@ -192,6 +213,32 @@ constexpr Redirect Redirects[] = {
     {0x80a4c9, 0x47b98b8, LIVE(cloth)},
     {0x80a876, 0x47b98b8, LIVE(cloth)},
 };
+// The redirects that depend on the catalog the library was built from (LibraryHasSteadySites): a variant matches only the exact
+// bytes its catalog wrote, so with another target or one more site the function has no native code and the game stops there.
+/// Plants: the step they keep (1/60 in the game's 60 Hz mode, 1/30 otherwise).
+constexpr Redirect Plants[] = {
+    {0x2313dad, 0x4929e70, LIVE(dt)},
+    {0x2313db7, 0x4929e74, LIVE(dt)},
+    {0x2315d71, 0x4929e74, LIVE(dt)},
+};
+/// The plants' 60 Hz step's other read: redirected only with the new catalog.
+constexpr Redirect PlantsSixty = {0x2313d8d, 0x4929e70, LIVE(cloth_time)};
+/// The effects' update by one frame (0 after a reset): redirected only with the old catalog; the new one has a hook slot here
+/// (EffectStepSlot).
+constexpr Redirect EffectTime = {0x1f77d4a, 0x4929170, LIVE(dt)};
+
+/// Every redirect of this run, to `apply`. `steady`: the library was built from the catalog with the steady timing's sites.
+template <typename Apply>
+bool ForEachRedirect(bool steady, Apply&& apply) {
+    for (const Redirect& r : Redirects) {
+        if (!apply(r)) return false;
+    }
+    for (Redirect r : Plants) {
+        if (steady) r.value = LIVE(cloth_time);
+        if (!apply(r)) return false;
+    }
+    return apply(steady ? PlantsSixty : EffectTime);
+}
 #undef LIVE
 
 /// [address, address + size) writable (the loader sets the image's protection after
@@ -387,10 +434,13 @@ bool InstallAll(Counts& c, std::string& what) {
     c.run = HookRunSpeed();
     if (c.run == 0) return fail("the run's wall check", 0x1514c24);
     c.detours += c.run == 1;
-    for (const Redirect& r : Redirects) {
-        if (!RedirectOperand(r)) return fail("a per-frame value", r.site);
-        ++c.redirects;
-    }
+    u64 bad = 0;
+    // The stubs' mode (no hook slots): the frame's time everywhere, no steady timing.
+    if (!ForEachRedirect(false, [&](const Redirect& r) {
+            bad = r.site;
+            return RedirectOperand(r) && ++c.redirects;
+        }))
+        return fail("a per-frame value", bad);
     return true;
 }
 
@@ -450,7 +500,7 @@ std::atomic<u64> cloth_calls{0}, cloth_modes{0}, cloth_types{0};
 /// the cloth is solved 6.4 times as often as at 30 FPS by the same factor, and stiffer by as much
 /// (it flutters, #58). The factor here is the game's x frames (the frame's length in 30 FPS
 /// frames): the cloth is pulled as far per second as at 30 FPS, whether or not it adapts to its
-/// own substeps. At 30 FPS it is the game's.
+/// own substeps. At 30 FPS it is the game's. The frame's length is the cloth's (cloth_time).
 /// Experiment bit 65536 (BB_TOGGLE_FILE): the game's factor (A/B).
 float ClothStiffnessFactor(const u8* set, int mode, int iteration, int substeps, float a, float b) {
     const std::uint32_t type = *reinterpret_cast<const std::uint32_t*>(set + 0x18);
@@ -473,7 +523,7 @@ float ClothStiffnessFactor(const u8* set, int mode, int iteration, int substeps,
     if (type == 5 || type == 8 || type == 10 || BbToggle::Experiment(65536)) {
         return adapts ? std::pow(float(substeps) * a * b, cloth_exponent) : 1.0f;
     }
-    const float frames = live->dt * 30.0f;
+    const float frames = live->cloth_time * 30.0f;
     const float game = adapts ? std::pow(float(substeps) * a * b, cloth_exponent) : 1.0f;
     // A constraint solved with stiffness k pulls its particles k of the way per solve: at 30 FPS
     // k a frame, at any frame rate 1 - (1 - k)^frames a frame, ~k x frames (the per-frame factors'
@@ -521,6 +571,105 @@ bool HookClothStiffness(const char*& why) {
     return true;
 }
 
+// ---- Steady cloth, plants and effects (deadinside28/bloodborne_pc 2d754c6, from ayozetr/bloodborne_linux@850c7869, @ad24c9f0
+// and @a9f292a7 by ayozetr, ethan, nick24051998, GPL-2.0-or-later; upstream's x86 detours as hook slots) ----
+constexpr u64 ClothTimeSite = 0x76e384, ClothDampingSite = 0x773e77, EffectSite = 0x1f77d4a;
+
+/// The library was built from the catalog with these sites (an older one has none of them). Its frame-rate variants then expect
+/// the plants' redirects at cloth_time, 0x2313d8d among them, and no redirect at the effects' site. Any one of the three will do:
+/// they lie in different functions, and a function a mod patched without a variant has no slot to report.
+bool LibraryHasSteadySites() {
+    return BbHookSites::Available(image_base + ClothTimeSite) || BbHookSites::Available(image_base + ClothDampingSite) ||
+           BbHookSites::Available(image_base + EffectSite);
+}
+
+/// The cloth update's frame time (0x76e384, before `vmovss [rbp - 0x78], xmm0`): the steady one, the game's time scale kept.
+std::uint32_t ClothTimeSlot(void*, GuestRegsEx* r) {
+    float time = 0.0f;
+    std::memcpy(&time, r->ymm[0], sizeof(time));
+    if (live->dt > 0.0f) time *= live->cloth_time / live->dt;
+    std::memcpy(r->ymm[0], &time, sizeof(time));
+    return GUEST_HOOK_CONTINUE; // the game's store runs
+}
+
+/// The Verlet step's damping (0x773e77, instead of `vbroadcastss xmm0, [r13 + 0x10c]`): as at 60 FPS's damping per second, and
+/// on a frame's first step the motion of the previous one scaled by the step's change. rbp is the Verlet function's: [rbp + 8]
+/// the return address, its step number at [rbp - 0x18] (from 0x76ec70) or [rbp - 0x20] (from 0x76ee10).
+std::uint32_t ClothDampingSlot(void*, GuestRegsEx* r) {
+    float d = 0.0f;
+    std::memcpy(&d, reinterpret_cast<const void*>(r->gpr[GUEST_R13] + 0x10c), sizeof(d));
+    d = BbClothTime::Damping(d, live->cloth_time);
+    const u64 frame = r->gpr[GUEST_RBP];
+    u64 ret = 0;
+    std::memcpy(&ret, reinterpret_cast<const void*>(frame + 8), sizeof(ret));
+    const std::ptrdiff_t slot = ret == image_base + 0x76ec70 ? -0x18 : ret == image_base + 0x76ee10 ? -0x20 : 0;
+    if (slot != 0) {
+        std::int32_t step = 1;
+        std::memcpy(&step, reinterpret_cast<const void*>(frame + slot), sizeof(step));
+        if (step == 0) d *= live->cloth_ratio;
+    }
+    for (int i = 0; i < 4; ++i) std::memcpy(r->ymm[0] + 4 * i, &d, sizeof(d));
+    std::memset(r->ymm[0] + 16, 0, 16); // VEX.128
+    r->rip = image_base + ClothDampingSite + 9;
+    return GUEST_HOOK_JUMP;
+}
+
+/// The effects' step (0x1f77d4a, instead of `vmovss xmm0, [the game's 1/30 s]`, before `call rax` at 0x1f77d52). No whole step
+/// this frame: the update is not called (0x1f77d54), rather than called with 0; the game's own frame without a step (the flag
+/// tested at 0x1f77d48) does not come through here and keeps its call with 0.
+std::uint32_t EffectStepSlot(void*, GuestRegsEx* r) {
+    if (effect_step == 0.0f) {
+        r->rip = image_base + EffectSite + 10;
+        return GUEST_HOOK_JUMP;
+    }
+    std::memset(r->ymm[0], 0, sizeof(r->ymm[0]));
+    std::memcpy(r->ymm[0], &effect_step, sizeof(effect_step));
+    r->rip = image_base + EffectSite + 8;
+    return GUEST_HOOK_JUMP;
+}
+
+/// One of the three slots, when the code is the expected one and the library has it. Returns its state for the log.
+const char* HookSteady(u64 site, const u8* code, std::size_t length, GuestHookEx fn, std::initializer_list<u64> resume) {
+    if (std::memcmp(reinterpret_cast<const void*>(image_base + site), code, length) != 0) return "inactive (not the expected code)";
+    if (!BbHookSites::Available(image_base + site)) return "inactive (no hook slot in libbbaot.so: rebuild it with a newer Rebuild Tool)";
+    return BbHookSites::Slot(image_base + site, image_base, length, fn, nullptr, resume) ? "on" : "inactive (the hook slot was refused)";
+}
+
+bool EnvOff(const char* name) {
+    const char* env = std::getenv(name);
+    return env && env[0] == '0';
+}
+
+/// The steady timing's slots. `steady`: the library's catalog has the sites (otherwise the effects kept their redirect to dt).
+void HookSteadyTiming(bool steady) {
+    const char* cloth = "inactive (no hook slot in libbbaot.so: rebuild it with a newer Rebuild Tool)";
+    const char* damping = cloth;
+    const char* effects = cloth;
+    if (EnvOff("BB_CLOTH_TIME")) {
+        cloth = "off (BB_CLOTH_TIME=0)";
+    } else if (steady) {
+        constexpr u8 code[] = {0xc5, 0xfa, 0x11, 0x45, 0x88}; // vmovss [rbp - 0x78], xmm0
+        cloth = HookSteady(ClothTimeSite, code, sizeof(code), ClothTimeSlot, {});
+        cloth_steady = std::strcmp(cloth, "on") == 0;
+    }
+    if (EnvOff("BB_CLOTH_DAMPING")) {
+        damping = "off (BB_CLOTH_DAMPING=0)";
+    } else if (steady) {
+        constexpr u8 code[] = {0xc4, 0xc2, 0x79, 0x18, 0x85, 0x0c, 0x01, 0x00, 0x00};
+        damping = HookSteady(ClothDampingSite, code, sizeof(code), ClothDampingSlot, {image_base + ClothDampingSite + 9});
+    }
+    // With the new catalog the effects' site has no redirect, so the slot is set even when switched off: it then passes dt.
+    effect_steps = !EnvOff("BB_EFFECT_TIME");
+    if (steady) {
+        constexpr u8 code[] = {0xc5, 0xfa, 0x10, 0x05, 0x1e, 0x14, 0x9b, 0x02}; // vmovss xmm0, [0x4929170]
+        effects = HookSteady(EffectSite, code, sizeof(code), EffectStepSlot, {image_base + EffectSite + 8, image_base + EffectSite + 10});
+    }
+    if (!effect_steps && (!steady || std::strcmp(effects, "on") == 0)) effects = "off (BB_EFFECT_TIME=0)";
+    std::printf("Frame rate: the cloth's and plants' steady time %s, the cloth's damping as at 60 FPS %s, the effects in 1/60 s "
+                "steps %s\n",
+                cloth, damping, effects);
+}
+
 /// `size` bytes at `site` are `expected`: they become `bytes` (checked in the first pass, written in the second).
 bool PatchBytes(u64 site, const u8* expected, const u8* bytes, std::size_t size) {
     u8* code = reinterpret_cast<u8*>(image_base + site);
@@ -533,7 +682,7 @@ bool PatchBytes(u64 site, const u8* expected, const u8* bytes, std::size_t size)
 
 /// The hooks as slots (every site checked first, as InstallAll). The detours that only drop or replace instructions are byte patches instead
 /// (the pacer's late-frame `je`, the run's wall check): variants of the functions, the same bytes in every run.
-bool InstallAllSlots(Counts& c, std::string& what) {
+bool InstallAllSlots(Counts& c, std::string& what, bool steady) {
     c = {};
     claimed.clear();
     char text[96];
@@ -591,11 +740,12 @@ bool InstallAllSlots(Counts& c, std::string& what) {
         }
     }
     c.detours += c.run == 1;
-    for (const Redirect& r : Redirects) {
-        if (slot_test & 8) break;
-        if (!RedirectOperand(r)) return fail("a per-frame value", r.site);
-        ++c.redirects;
-    }
+    u64 bad = 0;
+    if (!(slot_test & 8) && !ForEachRedirect(steady, [&](const Redirect& r) {
+            bad = r.site;
+            return RedirectOperand(r) && ++c.redirects;
+        }))
+        return fail("a per-frame value", bad);
     return true;
 }
 
@@ -678,7 +828,8 @@ void PatchImage(unsigned char* image, std::uint64_t image_size) {
     Counts counts;
     std::string what;
     committing = false;
-    const auto install = [&] { return slot_mode ? InstallAllSlots(counts, what) : InstallAll(counts, what); };
+    const bool steady = slot_mode && LibraryHasSteadySites(); // asked before any write
+    const auto install = [&] { return slot_mode ? InstallAllSlots(counts, what, steady) : InstallAll(counts, what); };
     if (!install()) {
         release();
         return Disabled(what.c_str());
@@ -694,6 +845,11 @@ void PatchImage(unsigned char* image, std::uint64_t image_size) {
     // The cloth's stiffness factor (a slot, slot mode only): per second instead of per frame.
     const char* cloth_why = "per frame (no native hook slots)";
     if (slot_mode && !(slot_test & 32)) cloth_hooked = HookClothStiffness(cloth_why);
+    if (slot_mode && !(slot_test & 32)) {
+        HookSteadyTiming(steady);
+    } else {
+        std::printf("Frame rate: the steady cloth, plant and effect timing is inactive (no native hook slots)\n");
+    }
     std::printf("Frame rate: hooks on (%d redirects, %d detours%s), step 1/%.0f..1/%.0f s%s, the cloth's stiffness %s\n",
                 counts.redirects, counts.detours, slot_mode ? ", native hook slots" : "", 1.0f / live->shortest, 1.0f / longest_frame,
                 counts.run == 2 ? "; the run's wall check was fixed by a Sprint Fix patch already" : "",

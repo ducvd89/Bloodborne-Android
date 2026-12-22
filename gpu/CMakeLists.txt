@@ -259,6 +259,10 @@ add_executable(settings-test EXCLUDE_FROM_ALL ../tests/test_settings.cpp shim/bb
 target_compile_options(settings-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(settings-test PRIVATE .. shim)
 
+add_executable(cloth-time-test EXCLUDE_FROM_ALL ../tests/test_cloth_time.cpp)
+target_compile_options(cloth-time-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(cloth-time-test PRIVATE shim)
+
 # The game-code hooks' trampoline, run on an x86-64 host against fake game functions (tests/test_guest_code_hooks.cpp).
 # ninja -C out/gpu guest-code-hooks-test.
 add_executable(guest-code-hooks-test EXCLUDE_FROM_ALL ../tests/test_guest_code_hooks.cpp shim/bbport_guest_code_hooks.cpp)
