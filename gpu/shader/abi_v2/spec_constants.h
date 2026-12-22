@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport shader ABI v2: state a shader module no longer depends on is passed as Vulkan
-// specialization constants. This tree has the numbering only, for translator v2's modules
-// (upstream's BB_SPEC_CONST for the old translator is not ported).
+// specialization constants when BB_SPEC_CONST=1 (docs/SHADER_ABI_V2.ru.md step 1).
 #pragma once
+
+#include <array>
+#include <span>
 
 #include "shader/runtime_info.h"
 
@@ -29,5 +31,21 @@ inline constexpr u32 SpecConstantCount = 56;
     return ColorSelfScaleBase + cb;
 }
 static_assert(ColorSelfScaleSpecId(MaxColorBuffers - 1) < SpecConstantCount);
+
+/// BB_SPEC_CONST=1: the generator emits specialization constants and the module key ignores the
+/// fields they carry. Off: the previous compile-time path, unchanged.
+[[nodiscard]] bool Enabled();
+
+/// Fills `values` for a graphics pipeline. `color_buffers` is the pipeline key's (the values the
+/// draw had), so preloaded pipelines get the same values as the first compile.
+void FillColorConstants(std::span<u32> values,
+                        const std::array<PsColorBuffer, MaxColorBuffers>& color_buffers);
+
+/// Zeroes the runtime info the specialization comparison and the cached metadata keep for the
+/// fields passed as specialization constants (the generator still sees their real values).
+void NormalizeRuntimeInfo(RuntimeInfo& runtime_info);
+
+/// RuntimeInfo equality with the specialization-constant fields ignored.
+[[nodiscard]] bool RuntimeInfoEquals(const RuntimeInfo& a, const RuntimeInfo& b);
 
 } // namespace Shader::AbiV2

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: dispatch of the memory, export and interpolation categories to
 // their typed emitters. One machine instruction is counted once, regardless of how many result
 // words it defines.

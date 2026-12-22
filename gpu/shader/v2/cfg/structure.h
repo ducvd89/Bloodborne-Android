@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: the CFG structured into a tree of if/else, loops with break/continue,
 // and an explicit state machine for irreducible or otherwise unstructured regions. The tree is
 // the input of the SPIR-V structured-control-flow emitter of a later step.

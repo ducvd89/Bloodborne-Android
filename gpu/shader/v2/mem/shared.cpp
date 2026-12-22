@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: DS. LDS and GDS reads, writes, atomics, the append/consume
 // ring and swizzles. The address is one VGPR plus an immediate offset; the dual forms have two
 // 8-bit offsets, the other forms a 16-bit {offset1, offset0}. Element size comes from the
@@ -137,9 +137,10 @@ void Emitter::EmitSharedMemory(const GcnV2::Inst& inst) {
         }
     }
 
-    if (info.kind == MemKind::SharedAtomic && block != nullptr && block->divergent) {
-        // Same reason as a buffer atomic: a lane outside EXEC executes the SPIR-V atomic too,
-        // with the register payload of the old (undefined) value, unless it is masked.
+    if ((info.kind == MemKind::SharedAtomic || info.kind == MemKind::SharedStore) &&
+        block != nullptr && block->divergent) {
+        // Split compute flattens lane regions into selects. Inactive lanes must not write
+        // LDS with their preserved register values, including addresses from an earlier stage.
         info.exec_arg = u8(args.size());
         args.push_back(Exec());
     }

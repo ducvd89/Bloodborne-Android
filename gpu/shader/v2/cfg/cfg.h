@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: the control flow graph of a decoded GCN program. A block is the linear
 // range between branch targets (and the instruction after a branch). Scalar branches, indirect
 // s_setpc/s_getpc jumps, s_swappc calls and EXEC divergence are first-class here; no part of this
@@ -26,6 +26,8 @@ enum class BranchCond : u8 {
     Vccnz,
     Execz,
     Execnz,
+    LaneTrue,  ///< lifted per-lane branch: taken (succ[0]) when lane predicate is true
+    LaneFalse, ///< lifted per-lane branch: taken (succ[0]) when lane predicate is false
     Indirect, ///< s_setpc/s_swappc without a statically known target
     End,      ///< s_endpgm (or the end of the code)
 };

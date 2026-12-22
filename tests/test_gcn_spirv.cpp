@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: the SPIR-V generator on synthetic programs. These tests build
 // the whole pipeline (CFG, dominance, structured tree, SSA IR, resource plan) so the emitter is
 // exercised through its real inputs: a multi-word scalar load (the regression that produced
@@ -1726,7 +1726,7 @@ void TestComputeStage() {
     Expect(!no_info && error.reason == "compute_info", "compute: missing state is refused");
     const bool wave32 = Spirv::Generate(ir, cfg, dominators, tree, plan, Spirv::Stage::Compute,
                                         words, &error, nullptr, 32, &info);
-    Expect(!wave32 && error.reason == "wave_size", "compute: wave32 is refused");
+    Expect(wave32 && Validate(words), "compute: wave32 LDS module validates");
     Spirv::ComputeInfo no_lds = info;
     no_lds.lds_size = 0;
     const bool no_window = Spirv::Generate(ir, cfg, dominators, tree, plan, Spirv::Stage::Compute,
@@ -2067,8 +2067,8 @@ void TestDataShareCounter() {
     Expect(Validate(words), "GDS counter: module validates");
     ExpectEq(CountOpcode(words, spv::Op::OpAtomicIAdd), 1, "GDS counter: one OpAtomicIAdd");
     ExpectEq(CountOpcode(words, spv::Op::OpAtomicISub), 1, "GDS counter: one OpAtomicISub");
-    ExpectEq(CountOpcode(words, spv::Op::OpGroupNonUniformBallot), 2,
-             "GDS counter: one ballot per instruction");
+    ExpectEq(CountOpcode(words, spv::Op::OpGroupNonUniformBallot), 3,
+             "GDS counter: one ballot per instruction and the entry EXEC");
     ExpectEq(CountOpcode(words, spv::Op::OpGroupNonUniformBallotBitCount), 2,
              "GDS counter: one bit count per instruction");
     ExpectEq(CountOpcode(words, spv::Op::OpGroupNonUniformShuffle), 2,
@@ -2104,7 +2104,7 @@ void TestDataShareCounter() {
     // compute-stage 64-lane gate.
     const bool wave32 = Spirv::Generate(ir, cfg, dominators, tree, plan, Spirv::Stage::Vertex,
                                         words, &error, nullptr, 32, &info);
-    Expect(!wave32 && error.reason == "wave_size", "GDS counter: wave32 is refused");
+    Expect(wave32 && Validate(words), "GDS counter: wave32 module validates");
 
     // The ordered form has stronger ordering than the relaxed counter update; it must stay a
     // refusal even though the plain append/consume now lower.

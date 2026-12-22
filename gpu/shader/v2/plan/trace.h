@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: symbolic provenance of a descriptor dword. The planner walks
 // the SSA def-use chain from a V#/T#/S# dword back to user data: an entry SGPR is a user-data
 // root, an S_LOAD* (or S_BUFFER_LOAD*) adds the table offset, and copy/bitcast/lo/hi/phi pass
@@ -43,7 +43,6 @@ enum SamplerEdit : u32 {
     SamplerEditClearAniso = 1u << 3,     ///< s_and 0xfff8f1ff (ratio and threshold cleared)
 };
 
-const char* RefKindName(RefKind kind) noexcept;
 const char* DynamicReasonName(DynamicReason reason) noexcept;
 
 struct Origin {
@@ -56,13 +55,16 @@ struct Origin {
     u32 sampler_edits = 0; ///< SamplerEdit bits seen in the chain (S# dword 0 rewrites)
     u32 benign_ops = 0;    ///< of `modified`, how many are recognized sampler edits
     bool table = false; ///< root is a constant-table pointer, not a direct user-data SGPR
+    bool nested_table = false; ///< 2nd-level SRT: *(*(ud[root] + ptr_offset) + offset)
+    u32 ptr_offset = 0;        ///< byte offset in SRT1 of the 64-bit SRT2 pointer
     DynamicReason reason = DynamicReason::None;
 
     [[nodiscard]] bool operator==(const Origin& other) const noexcept {
         return kind == other.kind && root == other.root && offset == other.offset &&
                value == other.value && modified == other.modified && patch == other.patch &&
                sampler_edits == other.sampler_edits && benign_ops == other.benign_ops &&
-               table == other.table && reason == other.reason;
+               table == other.table && nested_table == other.nested_table &&
+               ptr_offset == other.ptr_offset && reason == other.reason;
     }
 };
 
@@ -97,7 +99,7 @@ public:
     /// Traces `count` consecutive arguments making one descriptor. `ok` is false when any dword
     /// is dynamic or missing; `details` (optional) receives the origin of every dword, because a
     /// descriptor assembled from separate S_LOADs has no single contiguous range.
-    [[nodiscard]] Origin TraceDwords(const std::vector<u32>& args, u32 first, u32 count, bool& ok,
+    [[nodiscard]] Origin TraceDwords(std::span<const u32> args, u32 first, u32 count, bool& ok,
                                      std::vector<Origin>* details = nullptr);
 
 private:

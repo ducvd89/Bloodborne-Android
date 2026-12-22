@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: SPIR-V types, constants, SSA value materialization and the
 // register values a program has on entry. SGPR entry values are ordinary wave-uniform loads
 // from the user-data block; VGPR entry values are vertex attributes, an unresolved VINTRP input,
@@ -10,6 +10,7 @@
 
 #include "shader/resource.h"
 #include "shader/v2/spirv/spirv_builder.h"
+#include "shader/abi_v2/ready_gpu_prep.h"
 
 namespace GcnV2::Spirv {
 
@@ -149,6 +150,10 @@ Sirit::Id Builder::ConstInt(Sirit::Id type, u64 bits) {
     }
     constants_.emplace(key, id);
     spv_types_[id.value] = type;
+    const_bits_.emplace(id.value,
+                        std::pair<u64, u32>{type.value == T(Basic::Bool).value ? (bits != 0 ? 1 : 0)
+                                                                              : bits,
+                                            BasicWidth(type)});
     if (type.value == T(Basic::U32).value) {
         const_words_.emplace(id.value, u32(bits));
     }
@@ -165,6 +170,16 @@ bool Builder::WordConstant(Sirit::Id value, u32& bits) const {
         return false;
     }
     bits = it->second;
+    return true;
+}
+
+bool Builder::ConstantOf(Sirit::Id value, u64& bits, u32& width) const {
+    const auto it = const_bits_.find(value.value);
+    if (it == const_bits_.end()) {
+        return false;
+    }
+    bits = it->second.first;
+    width = it->second.second;
     return true;
 }
 
@@ -196,12 +211,37 @@ bool Builder::UserDataSlot(u32 index, u32& slot) const {
 }
 
 Sirit::Id Builder::UserDataWord(u32 index) {
+    if (ready_ != nullptr) {
+        if (index >= 16) {
+            Fail("ready_ud", "user-data register outside the Ready push block");
+            return ConstU32(0);
+        }
+        if (IsAuxReadyStage()) {
+            return module_.OpLoad(T(Basic::U32), ready_aux_ud_vars_[index]);
+        }
+        if (ready_->gpu_flat_prep) {
+            const u32 base = IsVertexClass(stage_)
+                                 ? Shader::AbiV2::ReadyGpuRowVsUdOffset(ready_->multistage)
+                                 : Shader::AbiV2::ReadyGpuRowPsUdOffset(ready_->multistage);
+            return ReadyRowWord(base + index * 4u);
+        }
+        return module_.OpLoad(T(Basic::U32), module_.OpAccessChain(
+            Ptr(spv::StorageClass::PushConstant, T(Basic::U32)), PushData(),
+            ConstU32(IsVertexClass(stage_) ? 0u : 1u), ConstU32(index)));
+    }
     u32 slot = 0;
     if (UserDataSlot(index, slot)) {
+        if (table_) {
+            return TableWord(4u + slot);
+        }
         const Sirit::Id pointer = module_.OpAccessChain(
             Ptr(spv::StorageClass::PushConstant, T(Basic::U32)), PushData(), ConstU32(4u),
             ConstU32(slot));
         return module_.OpLoad(T(Basic::U32), pointer);
+    }
+    if (table_) {
+        // Outside the packed mask: the row's flat entry, not a set-0 user-data descriptor.
+        return FlatWord(index);
     }
     const Sirit::Id pointer = module_.OpAccessChain(
         Ptr(spv::StorageClass::StorageBuffer, T(Basic::U32)), UserDataVar(), ConstU32(0),
@@ -274,6 +314,9 @@ Sirit::Id Builder::As(Sirit::Id value, Sirit::Id type) {
     if (value.value == 0 || from.value == 0 || from.value == type.value) {
         return value;
     }
+    u64 bits = 0;
+    u32 width = 0;
+    const bool constant = ConstantOf(value, bits, width);
     if (from.value == T(Basic::Bool).value) {
         // A predicate is not bit-castable to a number: materialize the 0/1 value instead.
         // The one of a float type is 1.0, not the raw word 1 (the smallest denormal).
@@ -285,11 +328,17 @@ Sirit::Id Builder::As(Sirit::Id value, Sirit::Id type) {
         } else if (type.value == T(Basic::F16).value) {
             one = ConstInt(type, 0x3c00u);
         }
+        if (constant) {
+            return bits != 0 ? one : ConstInt(type, 0);
+        }
         const Sirit::Id result = module_.OpSelect(type, value, one, ConstInt(type, 0));
         spv_types_[result.value] = type;
         return result;
     }
     if (type.value == T(Basic::Bool).value) {
+        if (constant) {
+            return ConstBool(bits != 0);
+        }
         const Sirit::Id zero = ConstInt(from, 0);
         const Sirit::Id result = module_.OpINotEqual(type, value, zero);
         spv_types_[result.value] = type;
@@ -303,8 +352,22 @@ Sirit::Id Builder::As(Sirit::Id value, Sirit::Id type) {
         Fail("bitcast_width", std::to_string(from_width) + "->" + std::to_string(type_width));
         return value;
     }
+    if (constant && width != 0 && width == type_width) {
+        // Bitcasting a constant is a constant of the target type: the mask arithmetic of a
+        // narrowed EXEC folds instead of running a 64-bit OpUConvert per use.
+        return ConstInt(type, bits);
+    }
+    // bitcast(bitcast(x)): x itself while the same label still sees its definition. Common with
+    // B32 IR values whose natural SPIR-V form is a float (a varying, a texel, a select). An
+    // origin defined inside a selection does not dominate the merge, hence the label epoch.
+    const auto origin = bitcast_origin_.find(value.value);
+    if (origin != bitcast_origin_.end() && origin->second.second == label_epoch_ &&
+        SpvTypeOf(origin->second.first).value == type.value) {
+        return origin->second.first;
+    }
     const Sirit::Id result = module_.OpBitcast(type, value);
     spv_types_[result.value] = type;
+    bitcast_origin_[result.value] = {value, label_epoch_};
     return result;
 }
 
@@ -340,6 +403,11 @@ Sirit::Id Builder::BoolToU32(Sirit::Id value) {
     if (SpvTypeOf(value).value == T(Basic::U32).value) {
         return value;
     }
+    u64 bits = 0;
+    u32 width = 0;
+    if (ConstantOf(value, bits, width) && width == 1) {
+        return ConstU32(bits != 0 ? 1 : 0);
+    }
     const Sirit::Id result =
         module_.OpSelect(T(Basic::U32), value, ConstU32(1), ConstU32(0));
     spv_types_[result.value] = T(Basic::U32);
@@ -347,6 +415,11 @@ Sirit::Id Builder::BoolToU32(Sirit::Id value) {
 }
 
 Sirit::Id Builder::U32ToBool(Sirit::Id value) {
+    u64 bits = 0;
+    u32 width = 0;
+    if (ConstantOf(value, bits, width) && width == 32) {
+        return ConstBool(bits != 0);
+    }
     const Sirit::Id result = module_.OpINotEqual(T(Basic::Bool), AsU32(value), ConstU32(0));
     spv_types_[result.value] = T(Basic::Bool);
     return result;
@@ -373,6 +446,15 @@ Sirit::Id Builder::Value(u32 id) {
             return values_[id];
         }
     }
+    if (id < lazy_sharp_state_.size() && lazy_sharp_state_[id] == 1) {
+        // BB_V2_READY_LAZY_SHARP: the descriptor S_LOAD was left out of its guest position
+        // because its only use is one image's T#/S# operand. Emit it here, where the use is
+        // (the image's hash-fallback arm), so a draw with a CPU index never reads it.
+        EmitLazySharpValue(id);
+        if (value_ready_[id] != 0) {
+            return values_[id];
+        }
+    }
     ++forward_missing_;
     if (missing_id_ == Ir::NoValue) {
         missing_id_ = id;
@@ -393,6 +475,23 @@ void Builder::SetValue(u32 id, Sirit::Id spv, Sirit::Id type) {
     if (id == Ir::NoValue || id >= values_.size()) {
         return;
     }
+    if (stage_ != Stage::Compute && subgroup_size_ == 32 && live_mask_.value != 0 &&
+        type.value == T(Basic::U64).value && program_.Value(id).kind != Ir::ValueKind::Phi &&
+        id < wave_masks_.size() && wave_masks_[id]) {
+        // Fragment helpers need EXEC bits for derivative calculations; ballot participation
+        // is not guaranteed for helpers. Preserve low32 there, but scalar zero tests below
+        // only wait for participating lanes. Other graphics stages use the entry live mask.
+        // Phi incoming masks are already clipped; emitting ALU between OpPhi is invalid and
+        // would also replace the ID that deferred phi patching must retain.
+        spv = module_.OpBitwiseAnd(type, spv,
+            stage_ == Stage::Fragment ? ConstU64(0xffffffffu) : live_mask_);
+    }
+    if (stage_ != Stage::Compute && subgroup_size_ == 32 &&
+        type.value == T(Basic::U32).value && program_.Value(id).kind != Ir::ValueKind::Phi &&
+        id < wave_masks_.size() && wave_masks_[id] == 4) {
+        // A logical wave32 has no high mask word, including a complemented saved high word.
+        spv = ConstU32(0);
+    }
     values_[id] = spv;
     value_types_[id] = type;
     value_ready_[id] = 1;
@@ -406,7 +505,9 @@ void Builder::SetValue(u32 id, Sirit::Id spv, Sirit::Id type) {
         // written where the IR defines it, including values materialized by an instruction
         // without being the machine instruction's own result (SCC/EXEC of a VOPC, for one).
         if (info.kind == Ir::ValueKind::Inst && info.block == current_block_) {
-            module_.OpStore(sm_spill_vars_[id], spv);
+            // A value may be represented in a natural SPIR-V type (a float select) while the
+            // spill variable holds the IR's bit type; store the same bits as that type.
+            module_.OpStore(sm_spill_vars_[id], As(spv, TypeOf(info.type)));
         }
     }
 }
@@ -423,6 +524,106 @@ Sirit::Id Builder::EntryValueOfVar(u32 var, Ir::Type type) {
     return Undef(TypeOf(type));
 }
 
+bool Builder::EntryReachesLiveInst(u32 entry_id) const {
+    if (entry_id >= program_.values.size()) {
+        return true;
+    }
+    const auto is_control_var = [](u32 var_id) noexcept {
+        if (var_id == Ir::NoVar) {
+            return false;
+        }
+        const Ir::VarKind kind = Ir::VariableOf(var_id).kind;
+        return kind == Ir::VarKind::Scc || kind == Ir::VarKind::Vcc || kind == Ir::VarKind::Exec;
+    };
+    std::vector<u8> visited(program_.values.size(), 0);
+    visited[entry_id] = 1;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const auto& block : program_.blocks) {
+            for (const auto& phi : block.phis) {
+                bool hits = false;
+                for (const u32 inc : program_.Incoming(phi)) {
+                    if (inc < visited.size() && visited[inc] != 0) {
+                        hits = true;
+                        break;
+                    }
+                }
+                if (!hits) {
+                    continue;
+                }
+                if (is_control_var(phi.var)) {
+                    return true;
+                }
+                if (phi.result != Ir::NoValue && phi.result < visited.size() &&
+                    visited[phi.result] == 0) {
+                    visited[phi.result] = 1;
+                    changed = true;
+                }
+            }
+            for (const auto& inst : block.insts) {
+                bool hits = false;
+                const auto args = program_.Args(inst);
+                if (Ir::IsMemoryOp(inst.op) && inst.imm < program_.mem.size() &&
+                    IsLoweredStageInst(inst, program_.mem[inst.imm])) {
+                    // Lowered stage I/O (HS factor stores, ES/GS ring loads & stores) never
+                    // evaluates its elided V# resource or system-SGPR soffset via Value().
+                    const Ir::MemInfo& mem = program_.mem[inst.imm];
+                    if (mem.kind == Ir::MemKind::BufferStore) {
+                        for (u32 w = 0; mem.data_arg != Ir::NoArg && w < mem.data_words &&
+                                        mem.data_arg + w < args.size();
+                             ++w) {
+                            const u32 arg = args[mem.data_arg + w];
+                            if (arg < visited.size() && visited[arg] != 0) {
+                                hits = true;
+                                break;
+                            }
+                        }
+                        if (!hits && stage_ == Stage::Hull && mem.address_arg != Ir::NoArg &&
+                            mem.address_arg < args.size()) {
+                            const u32 arg = args[mem.address_arg];
+                            if (arg < visited.size() && visited[arg] != 0) {
+                                hits = true;
+                            }
+                        }
+                    } else if (mem.kind == Ir::MemKind::BufferLoad && stage_ == Stage::Geometry) {
+                        const u32 vertex_arg = (mem.flags & Ir::MemIdxen) != 0 ? mem.index_arg
+                                             : (mem.flags & Ir::MemOffen) != 0 ? mem.address_arg
+                                                                               : Ir::NoArg;
+                        if (vertex_arg != Ir::NoArg && vertex_arg < args.size() &&
+                            args[vertex_arg] < visited.size() &&
+                            visited[args[vertex_arg]] != 0) {
+                            hits = true;
+                        }
+                    }
+                } else {
+                    for (const u32 arg : args) {
+                        if (arg < visited.size() && visited[arg] != 0) {
+                            hits = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hits) {
+                    continue;
+                }
+                if (inst.op != Ir::Op::Copy && inst.op != Ir::Op::Bitcast) {
+                    return true;
+                }
+                if (inst.result == Ir::NoValue ||
+                    is_control_var(program_.Value(inst.result).var)) {
+                    return true;
+                }
+                if (inst.result < visited.size() && visited[inst.result] == 0) {
+                    visited[inst.result] = 1;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void Builder::MaterializeEntry(u32 id) {
     const Ir::ValueInfo& value = program_.Value(id);
     const Sirit::Id type = TypeOf(value.type);
@@ -432,8 +633,22 @@ void Builder::MaterializeEntry(u32 id) {
     }
     const Ir::VarRef var = Ir::VariableOf(value.var);
     switch (var.kind) {
-    case Ir::VarKind::Vcc:
     case Ir::VarKind::Exec:
+        // A wave starts with EXEC = the lanes it was launched with, not all 64: a vertex wave
+        // holds as many vertices as the hardware packed, a compute wave as many threads as the
+        // group has. An all-ones entry keeps the bits of absent lanes, which no ballot ever
+        // clears, so a loop that ends when EXEC is empty runs to its counted bound instead
+        // (inFAMOUS skinning: 5824 iterations per vertex instead of a few). The fragment stage
+        // keeps all ones: GCN counts its helper lanes in EXEC, and whether a helper invocation
+        // takes part in a Vulkan ballot is not guaranteed. Emitted in the entry block, where
+        // every invocation is active.
+        if (stage_ != Stage::Fragment && value.type == Ir::Type::B64) {
+            SetValue(id, BallotMask(ConstBool(true)), type);
+            return;
+        }
+        SetValue(id, ConstInt(type, value.entry_bits), type);
+        return;
+    case Ir::VarKind::Vcc:
     case Ir::VarKind::Scc:
     case Ir::VarKind::M0:
         SetValue(id, ConstInt(type, value.entry_bits), type);
@@ -443,7 +658,7 @@ void Builder::MaterializeEntry(u32 id) {
             SetValue(id, Undef(type), type);
             return;
         }
-        if (stage_ == Stage::Vertex && vertex_ != nullptr) {
+        if (IsVertexClass(stage_) && vertex_ != nullptr) {
             // The old prologue overwrites the base vertex/instance user-data registers with the
             // Vulkan draw parameters before the program runs (translate.cpp EmitPrologue): the
             // draw's user-data copy is not the value the shader reads.
@@ -476,6 +691,11 @@ void Builder::MaterializeEntry(u32 id) {
             SetValue(id, Undef(type), type);
             return;
         }
+        if (ready_ != nullptr && var.index >= ::Shader::NUM_USER_DATA_REGS &&
+            !EntryReachesLiveInst(id)) {
+            SetValue(id, ConstU32(0), type);
+            return;
+        }
         SetValue(id, UserDataWord(var.index), type);
         return;
     }
@@ -490,6 +710,38 @@ void Builder::MaterializeEntry(u32 id) {
                               ? ComputeBuiltin(spv::BuiltIn::LocalInvocationId, var.index)
                               : Undef(type),
                      type);
+            return;
+        }
+        if (stage_ == Stage::Geometry) {
+            // The old frontend's geometry prologue (translate.cpp, Geometry): V0..V6 carry the
+            // ES vertex offsets of the input primitive, at most one per vertex with adjacency;
+            // V2 is the primitive id instead. The offset is the vertex's index within the
+            // primitive (v2 skips 2), which the ES-ring loads add to the ring address.
+            u32 max_vgpr = 0;
+            switch (geometry_->in_primitive) {
+            case GeometryInputPrimitive::Points:
+                max_vgpr = 0;
+                break;
+            case GeometryInputPrimitive::Lines:
+                max_vgpr = 1;
+                break;
+            case GeometryInputPrimitive::LinesAdjacency:
+                max_vgpr = 4;
+                break;
+            case GeometryInputPrimitive::Triangles:
+                max_vgpr = 3;
+                break;
+            case GeometryInputPrimitive::TrianglesAdjacency:
+                max_vgpr = 6;
+                break;
+            }
+            Sirit::Id value = Undef(type);
+            if (var.index == 2) {
+                value = module_.OpLoad(T(Basic::U32), TessPrimitiveIdVar());
+            } else if (var.index <= max_vgpr) {
+                value = ConstU32(var.index < 2 ? var.index : var.index - 1);
+            }
+            SetValue(id, value, type);
             return;
         }
         if (stage_ == Stage::Hull) {
@@ -563,6 +815,15 @@ void Builder::MaterializeEntry(u32 id) {
 }
 
 Sirit::Id Builder::VertexInputValue(u32 vgpr) {
+    if (vertex_ != nullptr && !vertex_->pulled.empty() && vertex_pull_fn_.value != 0) {
+        // BB_V2_READY_VERTEX_PULL: the same precedence over the loads the module makes itself.
+        for (u32 i = u32(vertex_->pulled.size()); i-- > 0;) {
+            const auto& a = vertex_->pulled[i];
+            if (vgpr >= a.dest_vgpr && vgpr - a.dest_vgpr < 4) {
+                return PulledVertexComponent(i, vgpr - a.dest_vgpr);
+            }
+        }
+    }
     if (vertex_ != nullptr) {
         // The fetch shader's stores win over the prologue: a program's first reads see the
         // attribute the V# load wrote, and an attribute that overlaps v0..v3 hides the id the

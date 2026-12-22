@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: the tessellation patch interface. GCN passes the patch through
 // LDS: the local stage writes the input control points there, the hull shader reads them and
 // writes the output control points and the per-patch attributes after them, and the domain
@@ -82,6 +82,7 @@ bool Builder::TessFold(u32 value, u32& bits, u32 depth) const {
     if (inst == nullptr) {
         return false;
     }
+    const auto args = program_.Args(*inst);
     const auto fold = [&](u32 arg, u32& out) { return TessFold(arg, out, depth + 1); };
     switch (inst->op) {
     case Ir::Op::Const:
@@ -89,7 +90,7 @@ bool Builder::TessFold(u32 value, u32& bits, u32 depth) const {
         return true;
     case Ir::Op::Copy:
     case Ir::Op::Bitcast:
-        return !inst->args.empty() && fold(inst->args[0], bits);
+        return !args.empty() && fold(args[0], bits);
     case Ir::Op::IAdd:
     case Ir::Op::ISub:
     case Ir::Op::IMul:
@@ -99,8 +100,8 @@ bool Builder::TessFold(u32 value, u32& bits, u32 depth) const {
     case Ir::Op::ShrL: {
         u32 left = 0;
         u32 right = 0;
-        if (inst->args.size() < 2 || !fold(inst->args[0], left) ||
-            !fold(inst->args[1], right)) {
+        if (args.size() < 2 || !fold(args[0], left) ||
+            !fold(args[1], right)) {
             return false;
         }
         switch (inst->op) {
@@ -132,11 +133,11 @@ bool Builder::TessFold(u32 value, u32& bits, u32 depth) const {
         // The hull shader's packed V1: bits 0-7 are the patch id (Vulkan evaluates one patch
         // per invocation, so the old frontend pins it to 0) and bits 8-12 the invocation id,
         // which only a passthrough shader can fold (it runs one invocation).
-        if (stage_ == Stage::Hull && inst->args.size() >= 3) {
+        if (stage_ == Stage::Hull && args.size() >= 3) {
             u32 field_offset = 0;
             u32 field_count = 0;
-            if (fold(inst->args[1], field_offset) && fold(inst->args[2], field_count)) {
-                const Ir::ValueInfo& source_info = program_.Value(inst->args[0]);
+            if (fold(args[1], field_offset) && fold(args[2], field_count)) {
+                const Ir::ValueInfo& source_info = program_.Value(args[0]);
                 if (source_info.kind == Ir::ValueKind::Entry && source_info.type == Ir::Type::B32 &&
                     source_info.var != Ir::NoVar) {
                     const Ir::VarRef source_var = Ir::VariableOf(source_info.var);
@@ -157,8 +158,8 @@ bool Builder::TessFold(u32 value, u32& bits, u32 depth) const {
         u32 source = 0;
         u32 offset = 0;
         u32 count = 0;
-        if (inst->args.size() < 3 || !fold(inst->args[0], source) ||
-            !fold(inst->args[1], offset) || !fold(inst->args[2], count)) {
+        if (args.size() < 3 || !fold(args[0], source) ||
+            !fold(args[1], offset) || !fold(args[2], count)) {
             return false;
         }
         if (offset >= 32) {
@@ -234,7 +235,8 @@ bool Builder::TessFindConstants(u32 value) {
             }
             continue;
         }
-        work.insert(work.end(), inst->args.begin(), inst->args.end());
+        const auto args = program_.Args(*inst);
+        work.insert(work.end(), args.begin(), args.end());
     }
     if (saw_load && tess_constants_slot_ == Plan::NoSlot) {
         // A descriptor the planner could not trace cannot be replaced by values; the address
@@ -259,9 +261,10 @@ Sirit::Id Builder::TessAddressValue(u32 value) {
         // gl_TessCoord and gl_PrimitiveID there), so the address uses it as is.
         return ValueOrUndef(value);
     }
+    const auto args = program_.Args(*inst);
     Sirit::Id result{};
     Sirit::Id result_type = T(Basic::U32);
-    const auto arg = [&](u32 index) { return TessAddressValue(inst->args[index]); };
+    const auto arg = [&](u32 index) { return TessAddressValue(args[index]); };
     switch (inst->op) {
     case Ir::Op::IAdd:
         result = module_.OpIAdd(T(Basic::U32), arg(0), arg(1));
@@ -302,7 +305,7 @@ Sirit::Id Builder::TessAddressValue(u32 value) {
         // into a lane-select mask. The predicate itself is an ordinary ALU value that the
         // module already holds: an address may only use values defined before the access, and
         // a missing one is reported as a forward reference.
-        result = BallotMask(As(ValueOrUndef(inst->args[0]), T(Basic::Bool)));
+        result = BallotMask(As(ValueOrUndef(args[0]), T(Basic::Bool)));
         result_type = T(Basic::U64);
         break;
     }
@@ -316,11 +319,31 @@ Sirit::Id Builder::TessAddressValue(u32 value) {
             module_.OpShiftRightLogical(T(Basic::U64), AsU64(arg(0)), ConstU32(32)));
         break;
     case Ir::Op::And:
-        result = module_.OpBitwiseAnd(T(Basic::U32), arg(0), arg(1));
+        if (inst->type == Ir::Type::U1) {
+            result = module_.OpLogicalAnd(T(Basic::Bool), As(arg(0), T(Basic::Bool)),
+                                          As(arg(1), T(Basic::Bool)));
+            result_type = T(Basic::Bool);
+        } else {
+            result = module_.OpBitwiseAnd(T(Basic::U32), arg(0), arg(1));
+        }
         break;
     case Ir::Op::Or:
-        result = module_.OpBitwiseOr(T(Basic::U32), arg(0), arg(1));
+        if (inst->type == Ir::Type::U1) {
+            result = module_.OpLogicalOr(T(Basic::Bool), As(arg(0), T(Basic::Bool)),
+                                         As(arg(1), T(Basic::Bool)));
+            result_type = T(Basic::Bool);
+        } else {
+            result = module_.OpBitwiseOr(T(Basic::U32), arg(0), arg(1));
+        }
         break;
+    case Ir::Op::Select: {
+        if (args.size() < 3) {
+            Fail("tess_address", "Select operands");
+            return ConstU32(0);
+        }
+        result = module_.OpSelect(T(Basic::U32), As(arg(0), T(Basic::Bool)), arg(1), arg(2));
+        break;
+    }
     case Ir::Op::Shl:
         result = module_.OpShiftLeftLogical(T(Basic::U32), arg(0), arg(1));
         break;
@@ -330,7 +353,7 @@ Sirit::Id Builder::TessAddressValue(u32 value) {
     case Ir::Op::LaneSelect: {
         // V_CNDMASK_B32 selects between two address terms with the lane's VCC bit. The module
         // is a subgroup per wave (the scan and the runtime pass the wave size).
-        if (inst->args.size() < 3) {
+        if (args.size() < 3) {
             Fail("tess_address", "LaneSelect operands");
             return ConstU32(0);
         }
@@ -350,7 +373,7 @@ Sirit::Id Builder::TessAddressValue(u32 value) {
         // A field of a runtime value (the hull shader's packed V1 beyond the folded fields, or
         // a user-data dword): SPIR-V's bit-field extract takes the same operands, including a
         // dynamic offset and width.
-        if (inst->args.size() < 3) {
+        if (args.size() < 3) {
             Fail("tess_address", "Bfe operands");
             return ConstU32(0);
         }
@@ -383,10 +406,11 @@ bool Builder::TessAddress(const Ir::Inst& inst, const Ir::MemInfo& mem, Sirit::I
     if (tess_ == nullptr) {
         return Fail("tess_state", "missing tessellation state");
     }
-    if (mem.address_arg == Ir::NoArg || mem.address_arg >= inst.args.size()) {
+    const auto args = program_.Args(inst);
+    if (mem.address_arg == Ir::NoArg || mem.address_arg >= args.size()) {
         return Fail("tess_address", "LDS access without a VADDR");
     }
-    const u32 address = inst.args[mem.address_arg];
+    const u32 address = args[mem.address_arg];
     if (!tess_constants_found_ && !TessFindConstants(address)) {
         return false;
     }
@@ -425,11 +449,12 @@ u32 Builder::TessInputAttributes() const {
 }
 
 Builder::TessRegion Builder::TessRegionOf(const Ir::Inst& inst, const Ir::MemInfo& mem) {
+    const auto args = program_.Args(inst);
     if (tess_ == nullptr || mem.address_arg == Ir::NoArg ||
-        mem.address_arg >= inst.args.size()) {
+        mem.address_arg >= args.size()) {
         return TessRegion::Input;
     }
-    const u32 address = inst.args[mem.address_arg];
+    const u32 address = args[mem.address_arg];
     if (!tess_constants_found_ && !TessFindConstants(address)) {
         return TessRegion::Input;
     }
@@ -463,7 +488,8 @@ Builder::TessRegion Builder::TessRegionOf(const Ir::Inst& inst, const Ir::MemInf
             }
             continue;
         }
-        work.insert(work.end(), node->args.begin(), node->args.end());
+        const auto node_args = program_.Args(*node);
+        work.insert(work.end(), node_args.begin(), node_args.end());
     }
     if (weight == 0) {
         return TessRegion::Input;
@@ -509,11 +535,11 @@ bool Builder::TessFactorBuffer(u32 value) const {
             return var.kind == Ir::VarKind::Sgpr && var.index == tess_->factor_buffer_sgpr;
         }
         const Ir::Inst* const inst = InstOf(program_, value);
-        if (inst == nullptr || inst->args.empty() ||
+        if (inst == nullptr || program_.Args(*inst).empty() ||
             (inst->op != Ir::Op::Copy && inst->op != Ir::Op::Bitcast)) {
             return false;
         }
-        value = inst->args[0];
+        value = program_.Args(*inst)[0];
     }
     return false;
 }
@@ -827,14 +853,15 @@ bool Builder::EmitHullFactorStore(const Ir::Inst& inst, const Ir::MemInfo& mem) 
     if (stage_ != Stage::Hull) {
         return Fail("tess_factor", "factor store outside a hull program");
     }
+    const auto args = program_.Args(inst);
     if (mem.data_arg == Ir::NoArg || mem.data_words == 0 ||
-        mem.data_arg + mem.data_words > inst.args.size()) {
+        mem.data_arg + mem.data_words > args.size()) {
         return Fail("tess_factor", "factor store data operands");
     }
     u32 offset = 0;
     if ((mem.flags & Ir::MemOffen) != 0) {
-        if (mem.address_arg == Ir::NoArg || mem.address_arg >= inst.args.size() ||
-            !TessFoldAddress(inst.args[mem.address_arg], offset)) {
+        if (mem.address_arg == Ir::NoArg || mem.address_arg >= args.size() ||
+            !TessFoldAddress(args[mem.address_arg], offset)) {
             // A runtime factor address would alias another factor's built-in.
             return Fail("tess_factor", "dynamic tessellation-factor address");
         }
@@ -844,7 +871,7 @@ bool Builder::EmitHullFactorStore(const Ir::Inst& inst, const Ir::MemInfo& mem) 
         return Fail("tess_factor", "factor offset " + std::to_string(offset));
     }
     for (u32 word = 0; word < mem.data_words; ++word) {
-        if (!TessWriteFactor(offset / 4 + word, Value(inst.args[mem.data_arg + word]))) {
+        if (!TessWriteFactor(offset / 4 + word, Value(args[mem.data_arg + word]))) {
             return false;
         }
     }
@@ -907,10 +934,11 @@ bool Builder::EmitTessShared(const Ir::Inst& inst, const Ir::MemInfo& mem) {
             Sirit::Id loaded{};
             Sirit::Id stored{};
             if (store) {
-                if (data + word >= inst.args.size()) {
+                const auto args = program_.Args(inst);
+                if (data + word >= args.size()) {
                     return Fail("tess_address", "store data operands");
                 }
-                stored = Value(inst.args[data + word]);
+                stored = Value(args[data + word]);
             }
             if (constant) {
                 if (!TessAccessConstant(bits + immediate, region, store, stored, loaded)) {

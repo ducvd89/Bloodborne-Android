@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: which machine registers an ALU instruction writes. The SSA
 // builder collects definitions before translation; the translator uses the same rules (kept in
 // one place so phi insertion and renaming cannot disagree).
@@ -27,7 +27,9 @@ void CollectWrites(const GcnV2::Inst& inst, std::vector<u32>& out);
 
 /// Per-variable definition blocks over the reachable CFG.
 void CollectDefinitionBlocks(std::span<const GcnV2::Inst> insts, const Cfg::Program& cfg,
-                             std::vector<std::vector<u32>>& def_blocks);
+                             std::vector<std::vector<u32>>& def_blocks,
+                             std::span<const u8> skip_inst = {},
+                             std::span<const u8> demote_inst = {});
 
 /// The destination of a vector compare: SDWA may name an SGPR, plain VOPC uses dst[1] (VCC),
 /// VOP3 uses dst[1] (an SGPR pair or VCC).

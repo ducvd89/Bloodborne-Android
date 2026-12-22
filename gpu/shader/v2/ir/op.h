@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: the operations of the SSA IR. They are the semantic core the
 // ALU translator targets; the CPU interpreter (interp.cpp) and, later, the SPIR-V emitter both
 // switch on this enum. Opcode flags are documented in program.h.
@@ -88,6 +88,11 @@ enum class Op : u16 {
     Select,      ///< args U1 condition, true value, false value
     LaneSelect,  ///< args B64 mask, true value, false value (bit `lane` of the mask)
     LaneMask,    ///< B64 -> U1 for the current lane
+    /// BB_V2_LANE_REGIONS: arg B64 mask; the instructions up to LaneRegionEnd run only in the lanes
+    /// whose bit is set (a structured if on the lane's bit). LaneSelects flagged
+    /// FlagRegionMerge right after LaneRegionEnd are its merges: (value in the region, value before).
+    LaneRegionBegin,
+    LaneRegionEnd,
     Ballot,      ///< U1 per lane -> B64
     QuadMask,    ///< B64 -> B64, every group of four lanes made uniform
     Mbcnt,       ///< args add, mask; flags: FlagHigh for V_MBCNT_HI
@@ -135,6 +140,7 @@ enum class Op : u16 {
     Barrier, ///< S_BARRIER: workgroup execution and LDS barrier (compute only)
     EmitVertex, ///< S_SENDMSG GS_EMIT: the geometry program completes a vertex
     EndPrimitive, ///< S_SENDMSG GS_CUT: the geometry program completes a primitive
+    Demote,     ///< arg U1 keep: demote invocation to helper when keep is false
 
     Opaque, ///< an unsupported ALU node, `imm` indexes Program::opaque_names
     Nop,
@@ -177,6 +183,7 @@ enum OpFlags : u32 {
     FlagHigh = 1u << 1,
     FlagRoundZero = 1u << 2,
     FlagDivergent = 1u << 3,
+    FlagRegionMerge = 1u << 4, ///< LaneSelect: a merge of the LaneRegion just ended (OpPhi)
 };
 
 /// The spelling used by the IR dump and the corpus report.

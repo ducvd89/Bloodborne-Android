@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <bit>
 
 #include "shader/v2/ir/emitter.h"
 
 namespace GcnV2::Ir {
 
-u32 Emitter::Emit(Op op, Type type, bool uniform, std::vector<u32> args, u32 imm, u32 flags,
+u32 Emitter::Emit(Op op, Type type, bool uniform, ArgList args, u32 imm, u32 flags,
                   u32 pc) {
     if (block == nullptr) {
         return NoValue;
     }
-    return program.AddInst(*block, op, type, uniform, std::move(args), imm, flags, pc);
+    return program.AddInst(*block, op, type, uniform, args, imm, flags, pc);
 }
 
 u32 Emitter::ConvertConst(Type type, u64 bits, bool uniform) {

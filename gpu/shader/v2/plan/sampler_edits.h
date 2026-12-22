@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: the S# dword 0 rewrites the planner recognizes (trace.cpp) as a pure
 // S# -> S# function. The temporary ABI binds a sampler object by plan slot and never reads the
 // descriptor; the future draw-time binder applies these edits to the S# it reads from memory.

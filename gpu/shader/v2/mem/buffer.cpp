@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: MUBUF/MTBUF. The V# is four scalar registers; the address
 // comes from the offset VGPR (offen), the index VGPR (idxen) or a 64-bit VGPR pair (addr64),
 // plus the 12-bit instruction offset and the scalar offset. Typed accesses carry dfmt/nfmt.

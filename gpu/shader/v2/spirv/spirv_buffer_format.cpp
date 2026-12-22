@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: formatted buffer loads and stores (BUFFER_*_FORMAT_* and
 // MTBUF). The lowering mirrors the old frontend's LowerBufferFormatToRaw: the format's element
 // is read as dwords, its components unpacked and number-converted, the destination select
@@ -115,8 +115,14 @@ bool Builder::FormatOfMem(const Ir::Inst& inst, const Ir::MemInfo& mem,
 
 Sirit::Id Builder::LoadSubDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
                                 Sirit::Id byte_address, u32 bytes) {
+    if (ready_ != nullptr) {
+        return ReadyLoad(inst, mem, byte_address, bytes);
+    }
     if (bytes >= 4) {
         return LoadWord(inst, mem, byte_address);
+    }
+    if (const u32 slot = MemSlot(inst); UsesTableBuffer(slot)) {
+        return LoadTableSubDword(slot, byte_address, bytes);
     }
     const Sirit::Id aligned = module_.OpBitwiseAnd(T(Basic::U32), byte_address, ConstU32(~3u));
     const Sirit::Id word = LoadWord(inst, mem, aligned);
@@ -130,32 +136,48 @@ Sirit::Id Builder::LoadSubDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
 
 bool Builder::BeginExecGuard(const Ir::Inst& inst, const Ir::MemInfo& mem, Sirit::Id& merge,
                              Sirit::Id* body_out, Sirit::Id* from_out) {
+    return BeginStoreGuard(inst, mem, {}, merge, body_out, from_out);
+}
+
+bool Builder::BeginStoreGuard(const Ir::Inst& inst, const Ir::MemInfo& mem, Sirit::Id extra_cond,
+                              Sirit::Id& merge, Sirit::Id* body_out, Sirit::Id* from_out) {
     merge = {};
     if (from_out != nullptr) {
         *from_out = {};
     }
-    if (mem.exec_arg == Ir::NoArg) {
+    const bool has_exec = mem.exec_arg != Ir::NoArg;
+    const bool has_extra = extra_cond.value != 0;
+    if (!has_exec && !has_extra) {
         return true;
     }
-    if (mem.exec_arg >= inst.args.size()) {
+    const auto args = program_.Args(inst);
+    if (has_exec && mem.exec_arg >= args.size()) {
         return Fail("exec_mask", "buffer store without an EXEC operand");
     }
     if (current_block_ == Ir::NoBlock) {
         return Fail("exec_mask", "divergent store outside a block");
     }
     const Ir::Block& block = program_.blocks[current_block_];
-    if (IsLoopHeader(block.cfg_block)) {
-        // The merge label becomes the block's predecessor in its successors' phis, so a guard
-        // in a loop header would move OpLoopMerge out of the header. Refuse rather than leave a
-        // store that writes for the whole wave.
-        return Fail("exec_mask", "divergent store in a loop header");
+    if (IsLoopHeader(block.cfg_block) &&
+        controls_[block.cfg_block].loop_body_label.value == 0) {
+        // Without a separate body label a guard would move OpLoopMerge off the back-edge
+        // target. Refuse rather than leave a store that writes for the whole wave or past
+        // the buffer end. Split headers retain their loop merge and can host this guard.
+        if (has_exec) {
+            return Fail("exec_mask", "divergent store in a loop header");
+        }
+        return Fail("table_loop_store", "table store in a loop header");
     }
-    const Sirit::Id exec = AsU64(Value(inst.args[mem.exec_arg]));
-    const Sirit::Id lane = module_.OpUConvert(T(Basic::U64), SubgroupLane());
-    const Sirit::Id bit = module_.OpBitwiseAnd(
-        T(Basic::U64),
-        module_.OpShiftRightLogical(T(Basic::U64), exec, lane), ConstU64(1));
-    const Sirit::Id active = module_.OpINotEqual(T(Basic::Bool), bit, ConstU64(0));
+    Sirit::Id cond = extra_cond;
+    if (has_exec) {
+        const Sirit::Id exec = AsU64(Value(args[mem.exec_arg]));
+        const Sirit::Id lane = module_.OpUConvert(T(Basic::U64), SubgroupLane());
+        const Sirit::Id bit = module_.OpBitwiseAnd(
+            T(Basic::U64),
+            module_.OpShiftRightLogical(T(Basic::U64), exec, lane), ConstU64(1));
+        const Sirit::Id active = module_.OpINotEqual(T(Basic::Bool), bit, ConstU64(0));
+        cond = has_extra ? module_.OpLogicalAnd(T(Basic::Bool), active, extra_cond) : active;
+    }
     // The lane's branch goes from the label the block is at now: the CFG label, or the merge of
     // an earlier guard in the same block.
     if (from_out != nullptr) {
@@ -169,8 +191,8 @@ bool Builder::BeginExecGuard(const Ir::Inst& inst, const Ir::MemInfo& mem, Sirit
     }
     merge = module_.OpLabel();
     module_.OpSelectionMerge(merge, spv::SelectionControlMask::MaskNone);
-    module_.OpBranchConditional(active, body, merge);
-    module_.AddLabel(body);
+    module_.OpBranchConditional(cond, body, merge);
+    AddLabel(body);
     block_exit_labels_[current_block_] = merge;
     return true;
 }
@@ -178,7 +200,7 @@ bool Builder::BeginExecGuard(const Ir::Inst& inst, const Ir::MemInfo& mem, Sirit
 void Builder::EndExecGuard(Sirit::Id merge) {
     if (merge.value != 0) {
         module_.OpBranch(merge);
-        module_.AddLabel(merge);
+        AddLabel(merge);
     }
 }
 
@@ -188,17 +210,39 @@ Sirit::Id Builder::EndExecGuardValue(Sirit::Id merge, Sirit::Id body, Sirit::Id 
         return value;
     }
     module_.OpBranch(merge);
-    module_.AddLabel(merge);
+    AddLabel(merge);
     // A lane outside EXEC never ran the atomic; zero is the defined stand-in for its result
     // (the IR only uses the old value of a lane the instruction executed).
     return module_.OpPhi(T(Basic::U32), value, body, ConstU32(0), from);
 }
 
-void Builder::StoreBufferDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
+bool Builder::StoreBufferDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
                                Sirit::Id byte_address, Sirit::Id value) {
+    if (const u32 slot = MemSlot(inst); UsesTableBuffer(slot)) {
+        Sirit::Id in_range{};
+        const Sirit::Id pointer =
+            TableRangePointer(slot, byte_address, 4u, T(Basic::U32), in_range);
+        if (pointer.value == 0) {
+            return false;
+        }
+        Sirit::Id merge{};
+        if (!BeginStoreGuard(inst, mem, in_range, merge)) {
+            return false;
+        }
+        module_.OpStore(pointer, AsU32(value), spv::MemoryAccessMask::Aligned, 4u);
+        EndExecGuard(merge);
+        return true;
+    }
     Sirit::Id merge{};
     if (!BeginExecGuard(inst, mem, merge)) {
-        return;
+        return false;
+    }
+    if (const u32 slot = MemSlot(inst); slot != Plan::NoSlot && PagedSlot(slot)) {
+        // BB_LAYER_MEMORY: the slot is a page-table record, not a bound range.
+        PagedStoreWord(slot, byte_address, AsU32(value),
+                       compute_ != nullptr && compute_->is_buffer_copy_shader);
+        EndExecGuard(merge);
+        return true;
     }
     const Sirit::Id buffer = BufferForMem(inst, mem);
     const Sirit::Id index =
@@ -207,17 +251,37 @@ void Builder::StoreBufferDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
         Ptr(spv::StorageClass::StorageBuffer, T(Basic::U32)), buffer, ConstU32(0), index);
     module_.OpStore(pointer, AsU32(value));
     EndExecGuard(merge);
+    return true;
 }
 
-void Builder::StoreSubDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
+bool Builder::StoreSubDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
                             Sirit::Id byte_address, u32 bytes, Sirit::Id value) {
     if (bytes >= 4) {
-        StoreBufferDword(inst, mem, byte_address, value);
-        return;
+        return StoreBufferDword(inst, mem, byte_address, value);
+    }
+    if (const u32 slot = MemSlot(inst); UsesTableBuffer(slot)) {
+        const Sirit::Id element = T(bytes == 1 ? Basic::U8 : Basic::U16);
+        module_.AddCapability(bytes == 1 ? spv::Capability::StorageBuffer8BitAccess
+                                         : spv::Capability::StorageBuffer16BitAccess);
+        module_.AddExtension(bytes == 1 ? "SPV_KHR_8bit_storage" : "SPV_KHR_16bit_storage");
+        Sirit::Id in_range{};
+        const Sirit::Id pointer =
+            TableRangePointer(slot, byte_address, bytes, element, in_range);
+        if (pointer.value == 0) {
+            return false;
+        }
+        Sirit::Id merge{};
+        if (!BeginStoreGuard(inst, mem, in_range, merge)) {
+            return false;
+        }
+        module_.OpStore(pointer, module_.OpUConvert(element, AsU32(value)),
+                        spv::MemoryAccessMask::Aligned, bytes);
+        EndExecGuard(merge);
+        return true;
     }
     Sirit::Id merge{};
     if (!BeginExecGuard(inst, mem, merge)) {
-        return;
+        return false;
     }
     // A view of the binding with the element width of the store: the byte/halfword written by
     // one lane is not read-modify-written, so the other lanes' bytes of the same dword survive.
@@ -231,6 +295,7 @@ void Builder::StoreSubDword(const Ir::Inst& inst, const Ir::MemInfo& mem,
                               ConstU32(0), index);
     module_.OpStore(pointer, module_.OpUConvert(element, AsU32(value)));
     EndExecGuard(merge);
+    return true;
 }
 
 Sirit::Id Builder::ReadComponentConversion(Sirit::Id value, Gcn::NumberConversion conversion) {
@@ -433,11 +498,73 @@ Sirit::Id Builder::F32ToUfloat(u32 mantissa_bits, Sirit::Id value) {
         T(Basic::U32));
 }
 
+bool Builder::EmitReadyFormattedLoad(const Ir::Inst& inst, const Ir::MemInfo& mem) {
+    // BB_V2_READY_FORMATTED: the V# the draw binds carries the format, so the module decodes
+    // dfmt/nfmt and DST_SEL at run time and the lowering needs no translation-time format.
+    if (mem.kind != Ir::MemKind::BufferLoad || (mem.flags & Ir::MemTyped) != 0 ||
+        (mem.flags & Ir::MemTfe) != 0) {
+        return Fail("ready_typed", "formatted load outside the Ready subset");
+    }
+    if (mem.words > 4) {
+        return Fail("ready_typed", "formatted load with " + std::to_string(mem.words) + " words");
+    }
+    const Sirit::Id decoded = ReadyFormattedLoad(inst, mem);
+    if (decoded.value == 0) {
+        return false;
+    }
+    const std::vector<u32> results = MemResults(inst.imm);
+    for (u32 word = 0; word < mem.words && word < 4; ++word) {
+        if (word < results.size() && results[word] != Ir::NoValue) {
+            SetValue(results[word], module_.OpCompositeExtract(T(Basic::U32), decoded, word),
+                     T(Basic::U32));
+        }
+    }
+    return true;
+}
+
 bool Builder::EmitFormattedBufferLoad(const Ir::Inst& inst, const Ir::MemInfo& mem,
                                       const Plan::BufferFormat& format) {
+    if (format.data_format == Gcn::DataFormat::FormatInvalid) {
+        // The old frontend's null-sharp branch: a typed read of the zero format gives zeros and
+        // touches no memory, so the V# need not be bound. The result words are raw dwords.
+        const std::vector<u32> results = MemResults(inst.imm);
+        for (u32 word = 0; word < mem.words && word < 4; ++word) {
+            if (word < results.size() && results[word] != Ir::NoValue) {
+                SetValue(results[word], ConstU32(0), T(Basic::U32));
+            }
+        }
+        return true;
+    }
     const Layout layout = LayoutOf(format.data_format);
     if (layout.components == 0) {
         return Fail("buffer_form", "unsupported data format");
+    }
+    if (ready_ != nullptr) {
+        // BB_V2_READY_TYPED: the module reads the element through the guest page table and
+        // decodes the instruction's dfmt/nfmt at run time (spirv_ready_typed.cpp), so one
+        // module serves every draw of the program. A BUFFER_*_FORMAT_* load would need the V#'s
+        // draw-state format; the Ready gate keeps refusing it.
+        if ((mem.flags & Ir::MemTyped) == 0) {
+            return Fail("ready_typed", "formatted buffer load without an instruction format");
+        }
+        if (mem.words > 4) {
+            return Fail("ready_typed", "typed load with " + std::to_string(mem.words) + " words");
+        }
+        const u32 last = layout.components - 1;
+        const u32 element_bytes = (FieldOffset(layout, last) + layout.width[last] + 7) / 8;
+        const Sirit::Id decoded = ReadyTypedLoad(inst, mem, format, element_bytes);
+        if (decoded.value == 0) {
+            return false;
+        }
+        const std::vector<u32> results = MemResults(inst.imm);
+        for (u32 word = 0; word < mem.words && word < 4; ++word) {
+            if (word < results.size() && results[word] != Ir::NoValue) {
+                SetValue(results[word],
+                         module_.OpCompositeExtract(T(Basic::U32), decoded, word),
+                         T(Basic::U32));
+            }
+        }
+        return true;
     }
     const Sirit::Id address = BufferAddress(inst, mem);
     const auto word_at = [&](u32 word) {
@@ -632,6 +759,10 @@ bool Builder::EmitFormattedBufferLoad(const Ir::Inst& inst, const Ir::MemInfo& m
 
 bool Builder::EmitFormattedBufferStore(const Ir::Inst& inst, const Ir::MemInfo& mem,
                                        const Plan::BufferFormat& format) {
+    if (format.data_format == Gcn::DataFormat::FormatInvalid) {
+        // A store through the zero format writes nothing (the old frontend invalidated it).
+        return true;
+    }
     const Layout layout = LayoutOf(format.data_format);
     if (layout.components == 0) {
         return Fail("buffer_form", "unsupported data format");
@@ -644,8 +775,9 @@ bool Builder::EmitFormattedBufferStore(const Ir::Inst& inst, const Ir::MemInfo& 
     // The instruction's data words, padded with zero as the old path's vec4 is.
     std::array<Sirit::Id, 4> data{ConstF32(0.0f), ConstF32(0.0f), ConstF32(0.0f),
                                   ConstF32(0.0f)};
+    const auto args = program_.Args(inst);
     for (u32 i = 0; i < 4 && i < mem.data_words; ++i) {
-        data[i] = AsF32(Value(inst.args[mem.data_arg + i]));
+        data[i] = AsF32(Value(args[mem.data_arg + i]));
     }
     // Undo the destination select, then convert and pack the format's own components.
     const Gcn::CompMapping inverse = format.swizzle.Inverse();
@@ -703,24 +835,18 @@ bool Builder::EmitFormattedBufferStore(const Ir::Inst& inst, const Ir::MemInfo& 
 
     switch (format.data_format) {
     case Gcn::DataFormat::Format8:
-        StoreSubDword(inst, mem, address, 1, pack4x8());
-        break;
+        return StoreSubDword(inst, mem, address, 1, pack4x8());
     case Gcn::DataFormat::Format8_8:
-        StoreSubDword(inst, mem, address, 2, pack4x8());
-        break;
+        return StoreSubDword(inst, mem, address, 2, pack4x8());
     case Gcn::DataFormat::Format8_8_8_8:
-        StoreBufferDword(inst, mem, address, pack4x8());
-        break;
+        return StoreBufferDword(inst, mem, address, pack4x8());
     case Gcn::DataFormat::Format16:
-        StoreSubDword(inst, mem, address, 2, pack2x16(components[0], components[1]));
-        break;
+        return StoreSubDword(inst, mem, address, 2, pack2x16(components[0], components[1]));
     case Gcn::DataFormat::Format16_16:
-        StoreBufferDword(inst, mem, address, pack2x16(components[0], components[1]));
-        break;
+        return StoreBufferDword(inst, mem, address, pack2x16(components[0], components[1]));
     case Gcn::DataFormat::Format16_16_16_16:
-        StoreBufferDword(inst, mem, word_at(0), pack2x16(components[0], components[1]));
-        StoreBufferDword(inst, mem, word_at(1), pack2x16(components[2], components[3]));
-        break;
+        return StoreBufferDword(inst, mem, word_at(0), pack2x16(components[0], components[1])) &&
+               StoreBufferDword(inst, mem, word_at(1), pack2x16(components[2], components[3]));
     case Gcn::DataFormat::Format10_11_11: {
         Sirit::Id word = F32ToUfloat(6, components[0]);
         word = module_.OpBitFieldInsert(T(Basic::U32), word,
@@ -729,8 +855,7 @@ bool Builder::EmitFormattedBufferStore(const Ir::Inst& inst, const Ir::MemInfo& 
         word = module_.OpBitFieldInsert(T(Basic::U32), word,
                                         F32ToUfloat(5, components[2]), ConstU32(22),
                                         ConstU32(10));
-        StoreBufferDword(inst, mem, address, word);
-        break;
+        return StoreBufferDword(inst, mem, address, word);
     }
     case Gcn::DataFormat::Format2_10_10_10: {
         static constexpr std::array<f32, 4> kUnormScale{1023.0f, 1023.0f, 1023.0f, 3.0f};
@@ -759,17 +884,18 @@ bool Builder::EmitFormattedBufferStore(const Ir::Inst& inst, const Ir::MemInfo& 
                                             ConstU32(FieldOffset(layout, i)),
                                             ConstU32(layout.width[i]));
         }
-        StoreBufferDword(inst, mem, address, word);
-        break;
+        return StoreBufferDword(inst, mem, address, word);
     }
     case Gcn::DataFormat::Format32:
     case Gcn::DataFormat::Format32_32:
     case Gcn::DataFormat::Format32_32_32:
     case Gcn::DataFormat::Format32_32_32_32:
         for (u32 i = 0; i < layout.components; ++i) {
-            StoreBufferDword(inst, mem, word_at(i), AsU32(components[i]));
+            if (!StoreBufferDword(inst, mem, word_at(i), AsU32(components[i]))) {
+                return false;
+            }
         }
-        break;
+        return true;
     default:
         return Fail("buffer_form", "unsupported data format");
     }

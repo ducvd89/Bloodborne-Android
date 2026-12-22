@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: SOP1/SOP2/SOPC/SOPK. SCC is an explicit SSA variable; 64-bit
 // scalar operations write two adjacent SGPR variables, and SAVEEXEC variants update EXEC and
 // SCC as well as their explicit destination.

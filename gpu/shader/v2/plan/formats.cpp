@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: the buffer formats a formatted access needs. BUFFER_*_FORMAT_*
 // takes its dfmt/nfmt from the V# the draw binds, so the format is a draw-time specialization;
 // MTBUF carries it in the instruction. Both are normalized here the way the old frontend's
@@ -22,7 +22,10 @@ BufferFormat FormatOfParts(u32 dfmt, u32 nfmt, Gcn::CompMapping swizzle) {
         Gcn::RemapNumberFormat(Gcn::NumberFormat(nfmt), format.data_format);
     format.swizzle = swizzle;
     format.num_conversion = Gcn::MapNumberConversion(Gcn::NumberFormat(nfmt), raw_format);
-    format.valid = dfmt != 0;
+    // dfmt 0 is the null/zero format, not a missing one: the old frontend's AccessFormat gave
+    // FormatInvalid for it and its lowering read zeros and dropped stores. Keeping it valid makes
+    // the plan, the module key and the generator treat the draw's empty V# as defined state.
+    format.valid = true;
     return format;
 }
 
@@ -31,6 +34,11 @@ BufferFormat FormatOfParts(u32 dfmt, u32 nfmt, Gcn::CompMapping swizzle) {
 bool FormatSupported(const BufferFormat& format) noexcept {
     if (!format.valid || format.num_conversion == Gcn::NumberConversion::SrgbToNorm) {
         return false;
+    }
+    if (format.data_format == Gcn::DataFormat::FormatInvalid) {
+        // The zero format: a typed read is zero and a typed write is dropped (the old frontend's
+        // "Skipping lowering for null buffer sharp"). No memory is touched, so it is supported.
+        return true;
     }
     switch (format.data_format) {
     case Gcn::DataFormat::Format8:
@@ -68,6 +76,12 @@ bool FormatSupported(const BufferFormat& format) noexcept {
 }
 
 BufferFormat FormatOfSharp(const Gcn::Buffer& sharp) noexcept {
+    // A sharp whose type bits are not a buffer is the old frontend's GetSharp() Null(): its
+    // format is the zero format, not a translation refusal. Canonicalizing it here keeps the
+    // compute FormatSalt (which goes through GetSharp) and the translator's raw dwords agree.
+    if (!sharp.Valid()) {
+        return FormatOfParts(0, 0, Gcn::CompMapping{});
+    }
     // The bind-time dst_sel is part of the format: a V# with the channels swapped must not share
     // the module of an identity one. An empty record count is not "no V#": the format is known
     // and the draw simply reads no element (the old frontend keeps the format too).
@@ -99,13 +113,6 @@ bool ResolveBufferFormats(Plan& plan, const BufferFormatFetcher& fetch, std::str
             return false;
         }
         resource.format = FormatOfSharp(sharp);
-        if (!resource.format.valid) {
-            if (error != nullptr) {
-                *error = "resource " + std::to_string(resource.slot) +
-                         " has no dfmt in its V#";
-            }
-            return false;
-        }
         if (!FormatSupported(resource.format)) {
             if (error != nullptr) {
                 *error = "resource " + std::to_string(resource.slot) + " dfmt=" +

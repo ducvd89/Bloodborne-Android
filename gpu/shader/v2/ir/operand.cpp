@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: machine operands -> typed SSA values. Inline constants,
 // literals, SGPR/VGPR pairs, VCC/EXEC halves, SDWA selection and the abs/neg input modifiers
 // are all resolved here, in one place shared by the scalar and vector files.
@@ -195,6 +195,9 @@ u32 Emitter::ReadOperand(const GcnV2::InstOperand& operand, Type want) {
     }
 
     if (IsFloat(want)) {
+        // The register may hold an integer's bits (a bit-preserving MOV kept its natural type);
+        // the float modifiers need a value of the float type they are emitted with.
+        value = EnsureType(value, want);
         if (operand.input_modifier.abs) {
             value = Emit(Op::FAbs, want, program.Value(value).uniform, {value});
         }
@@ -202,6 +205,9 @@ u32 Emitter::ReadOperand(const GcnV2::InstOperand& operand, Type want) {
             value = Emit(Op::FNeg, want, program.Value(value).uniform, {value});
         }
     } else if (bits == 64) {
+        // The abs/neg masks below are 64-bit integer operations: the raw value may still carry a
+        // float type from the register's last write.
+        value = EnsureType(value, Type::B64);
         if (operand.input_modifier.abs) {
             const u32 mask = Const64(0x7fffffffffffffffull);
             value = Emit(Op::And, Type::B64, program.Value(value).uniform, {value, mask});
@@ -211,6 +217,7 @@ u32 Emitter::ReadOperand(const GcnV2::InstOperand& operand, Type want) {
             value = Emit(Op::Xor, Type::B64, program.Value(value).uniform, {value, sign});
         }
     } else {
+        value = EnsureType(value, Type::B32);
         if (operand.input_modifier.abs) {
             const u32 mask = Const32(0x7fffffffu);
             value = Emit(Op::And, Type::B32, program.Value(value).uniform, {value, mask});

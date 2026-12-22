@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: bytes of a decoded program -> basic blocks and edges.
 #include "shader/v2/cfg/cfg.h"
 
@@ -100,6 +100,48 @@ void CountFlow(const Inst& inst, FlowCounts& counts) {
     } else if (IsCmpx(inst)) {
         ++counts.cmpx;
     }
+}
+
+/// A short block that ends the program and is entered from several blocks (the
+/// `exec = 0; exp null; s_endpgm` kill path a pixel shader jumps to from each early-out) gets a
+/// copy per extra predecessor. The shared tail is not structured (it is reached from two
+/// branches before their post-dominator) and the whole program would fall back to the state
+/// machine, which is many times slower on the GPU; each copy is a plain exit of its branch.
+/// With a single terminal block every branch merges there and nothing is copied.
+void CopySharedTails(Program& out) {
+    constexpr u32 TailCopyLimit = 16; // instructions
+    const u32 original_count = u32(out.blocks.size());
+    const auto terminals = std::ranges::count_if(
+        out.blocks, [](const Block& block) { return block.succ.empty(); });
+    if (terminals < 2) {
+        return;
+    }
+    for (u32 b = 0; b < original_count; ++b) {
+        const Block& tail = out.blocks[b];
+        if (!tail.succ.empty() || tail.pred.size() < 2 ||
+            tail.end_index - tail.begin_index > TailCopyLimit) {
+            continue;
+        }
+        std::vector<u32> preds = tail.pred;
+        std::ranges::sort(preds);
+        preds.erase(std::unique(preds.begin(), preds.end()), preds.end());
+        if (preds.size() < 2) {
+            continue;
+        }
+        out.blocks[b].pred = {preds[0]};
+        for (size_t i = 1; i < preds.size(); ++i) {
+            const u32 copy = u32(out.blocks.size());
+            Block clone = out.blocks[b];
+            clone.pred = {preds[i]};
+            out.blocks.push_back(std::move(clone));
+            for (Edge& edge : out.blocks[preds[i]].succ) {
+                if (edge.target == b) {
+                    edge.target = copy;
+                }
+            }
+        }
+    }
+    out.exit = u32(out.blocks.size());
 }
 
 } // namespace
@@ -297,6 +339,7 @@ bool Build(std::span<const Inst> insts, Program& out, BuildError* error) {
             }
         }
     }
+    CopySharedTails(out);
 
     // Reachability from the entry: blocks no path reaches stay in the graph but are marked.
     std::vector<u32> work{out.entry};

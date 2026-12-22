@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: VINTRP. The attribute index and channel come from the
 // instruction; V_INTERP_P1_F32 uses the first barycentric partial, V_INTERP_P2_F32 the second
 // and the previous value in VDST, V_INTERP_MOV_F32 one of P10/P20/P0 selected by its source.

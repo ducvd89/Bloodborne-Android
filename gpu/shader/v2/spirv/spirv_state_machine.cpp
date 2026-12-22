@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: the whole-function state-machine fallback. The structured
 // emitter's predecessor relation does not survive the switch (every case is entered from the
 // dispatch block), so phi results and every value used outside its defining block are kept in
@@ -38,21 +38,22 @@ void Builder::CollectStateMachineSpills() {
     };
     for (const Ir::Block& block : program_.blocks) {
         for (const Ir::Inst& inst : block.insts) {
-            for (const u32 arg : inst.args) {
+            for (const u32 arg : program_.Args(inst)) {
                 mark(arg, block.order);
             }
         }
         for (const Ir::Phi& phi : block.phis) {
             sm_spill_[phi.result] = 1;
-            for (u32 pred = 0; pred < phi.incoming.size(); ++pred) {
-                if (phi.incoming[pred] == Ir::NoValue) {
+            const auto incoming = program_.Incoming(phi);
+            for (u32 pred = 0; pred < incoming.size(); ++pred) {
+                if (incoming[pred] == Ir::NoValue) {
                     continue;
                 }
                 const u32 pred_ir = pred < program_.block_of_cfg.size()
                                         ? program_.block_of_cfg[pred]
                                         : Ir::NoBlock;
                 if (pred_ir != Ir::NoBlock) {
-                    mark(phi.incoming[pred], pred_ir);
+                    mark(incoming[pred], pred_ir);
                 }
             }
         }
@@ -132,8 +133,9 @@ void Builder::EmitStateMachineTerminator(const Ir::Block& block) {
             continue;
         }
         for (const Ir::Phi& phi : program_.blocks[target_ir].phis) {
+            const auto phi_in = program_.Incoming(phi);
             const u32 incoming =
-                cfg_block < phi.incoming.size() ? phi.incoming[cfg_block] : Ir::NoValue;
+                cfg_block < phi_in.size() ? phi_in[cfg_block] : Ir::NoValue;
             const Sirit::Id type = TypeOf(phi.type);
             const Sirit::Id value =
                 incoming != Ir::NoValue ? As(Value(incoming), type) : Undef(type);
@@ -212,7 +214,9 @@ Sirit::Id Builder::BranchCondition(const Ir::Block& block) {
                                              ? Ir::VarKind::Vcc
                                              : Ir::VarKind::Exec,
                                          Ir::Type::B64);
-        return module_.OpIEqual(T(Basic::Bool), AsU64(v), ConstU64(0));
+        const auto mask = stage_ != Stage::Compute && subgroup_size_ == 32
+                              ? module_.OpBitwiseAnd(T(Basic::U64), AsU64(v), live_mask_) : AsU64(v);
+        return module_.OpIEqual(T(Basic::Bool), mask, ConstU64(0));
     }
     case Cfg::BranchCond::Vccnz:
     case Cfg::BranchCond::Execnz: {
@@ -220,8 +224,18 @@ Sirit::Id Builder::BranchCondition(const Ir::Block& block) {
                                              ? Ir::VarKind::Vcc
                                              : Ir::VarKind::Exec,
                                          Ir::Type::B64);
-        return module_.OpINotEqual(T(Basic::Bool), AsU64(v), ConstU64(0));
+        const auto mask = stage_ != Stage::Compute && subgroup_size_ == 32
+                              ? module_.OpBitwiseAnd(T(Basic::U64), AsU64(v), live_mask_) : AsU64(v);
+        return module_.OpINotEqual(T(Basic::Bool), mask, ConstU64(0));
     }
+    case Cfg::BranchCond::LaneTrue:
+        return block.branch_cond != Ir::NoValue ? As(Value(block.branch_cond), T(Basic::Bool))
+                                                : ConstBool(true);
+    case Cfg::BranchCond::LaneFalse:
+        return block.branch_cond != Ir::NoValue
+                   ? module_.OpLogicalNot(T(Basic::Bool),
+                                          As(Value(block.branch_cond), T(Basic::Bool)))
+                   : ConstBool(false);
     case Cfg::BranchCond::Indirect:
         Fail("indirect_branch", "block " + std::to_string(cfg_block));
         return {};

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: EXEC divergence as a first-class property of blocks and edges.
 #pragma once
 
@@ -28,6 +28,7 @@ struct ExecInfo {
 /// divergent even if it restores before ending. Branch conditions that read VCC or EXEC
 /// (`s_cbranch_vcc*`, `s_cbranch_exec*`) make both of their edges divergent. The analysis is
 /// static; it does not try to prove a mask uniform.
-void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out = nullptr);
+void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out = nullptr,
+                 std::span<const u8> skip_inst = {}, std::span<const u8> demote_inst = {});
 
 } // namespace GcnV2::Cfg

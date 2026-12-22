@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport spirv-check: scan a game's programs, build the v2 CFG/IR/plan, generate SPIR-V for the
 // first slice and validate every generated module with SPIRV-Tools' Vulkan 1.1 validator. No GPU
 // and no game run; the corpus is the same BbShaderScan used by ir-check and plan-diff.
@@ -534,9 +534,15 @@ void Visit(void*, const BbShaderScan::Program& program, std::span<const u8> code
     static const Spirv::FragmentStageInfo kFragment = [] {
         Spirv::FragmentStageInfo info;
         info.persp_center = true;
-        // BB_SPIRV_NO_AMD_BARY=1: a host without VK_AMD_shader_explicit_vertex_parameter (as
-        // Android drivers, not verified on a device), where barycentric VGPRs cannot be filled.
-        info.supports_amd = std::getenv("BB_SPIRV_NO_AMD_BARY") == nullptr;
+        // BB_SPIRV_BARY=amd (default) | khr | none: the host's barycentrics. "none" is a host
+        // with neither VK_AMD_shader_explicit_vertex_parameter nor the KHR extension (the AYN
+        // Thor's Turnip): inputs are interpolated by the host.
+        const char* bary = std::getenv("BB_SPIRV_BARY");
+        const std::string_view mode = bary != nullptr ? bary : "amd";
+        info.barycentrics = mode == "none"  ? Spirv::BarycentricMode::None
+                            : mode == "khr" ? Spirv::BarycentricMode::Khr
+                                            : Spirv::BarycentricMode::Amd;
+        info.manual_interpolation = mode == "khr";
         info.num_inputs = u32(info.inputs.size());
         for (u32 i = 0; i < info.num_inputs; ++i) {
             info.inputs[i].location = i;

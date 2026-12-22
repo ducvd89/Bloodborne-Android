@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: building the resource plan from typed memory nodes. Descriptor
 // uses are traced, deduplicated by (kind, reference, dwords) and given one stable slot; shared
 // memory and the GDS ring are slots without a sharp; exports and interpolation are counted but
@@ -81,6 +81,8 @@ Resource* AddTraced(Plan& plan, ResourceKind kind, const Origin& origin,
         sources[i].benign_ops = details[i].benign_ops;
         sources[i].patch = details[i].patch;
         sources[i].table = details[i].table;
+        sources[i].nested_table = details[i].nested_table;
+        sources[i].ptr_offset = details[i].ptr_offset;
         all_immediate = all_immediate && details[i].kind == RefKind::Immediate;
     }
     if (count == 0) {
@@ -93,6 +95,8 @@ Resource* AddTraced(Plan& plan, ResourceKind kind, const Origin& origin,
         sources[0].benign_ops = origin.benign_ops;
         sources[0].patch = origin.patch;
         sources[0].table = origin.table;
+        sources[0].nested_table = origin.nested_table;
+        sources[0].ptr_offset = origin.ptr_offset;
         all_immediate = origin.kind == RefKind::Immediate;
     }
     const u8 source_count = u8(count == 0 ? 1 : count);
@@ -234,8 +238,9 @@ Origin RejectSamplerEdits(const Origin& origin) {
 
 /// Adds the resource(s) of one machine instruction and reports their slots. A dynamic or
 /// explicitly unsupported use has no slot.
-void AddDescriptorUse(Plan& plan, Tracer& tracer, const Ir::Inst& inst, const Ir::MemInfo& mem,
-                      u32& slot, u32& sampler_slot, DynamicReason& sampler_reason) {
+void AddDescriptorUse(const Ir::Program& program, Plan& plan, Tracer& tracer, const Ir::Inst& inst,
+                      const Ir::MemInfo& mem, u32& slot, u32& sampler_slot,
+                      DynamicReason& sampler_reason) {
     slot = NoSlot;
     sampler_slot = NoSlot;
     sampler_reason = DynamicReason::None;
@@ -262,7 +267,8 @@ void AddDescriptorUse(Plan& plan, Tracer& tracer, const Ir::Inst& inst, const Ir
         }
         bool ok = true;
         std::vector<Origin> dwords;
-        const Origin origin = tracer.TraceDwords(inst.args, mem.resource_arg, mem.resource_dwords,
+        const auto args = program.Args(inst);
+        const Origin origin = tracer.TraceDwords(args, mem.resource_arg, mem.resource_dwords,
                                                  ok, &dwords);
         if (origin.sampler_edits != 0) {
             ok = false;
@@ -279,8 +285,9 @@ void AddDescriptorUse(Plan& plan, Tracer& tracer, const Ir::Inst& inst, const Ir
     // Image and sampler.
     bool ok = true;
     std::vector<Origin> dwords;
+    const auto args = program.Args(inst);
     const Origin image =
-        tracer.TraceDwords(inst.args, mem.resource_arg, mem.resource_dwords, ok, &dwords);
+        tracer.TraceDwords(args, mem.resource_arg, mem.resource_dwords, ok, &dwords);
     if (image.sampler_edits != 0) {
         ok = false;
     }
@@ -294,7 +301,7 @@ void AddDescriptorUse(Plan& plan, Tracer& tracer, const Ir::Inst& inst, const Ir
     if (mem.sampler_arg != Ir::NoArg) {
         bool sampler_ok = true;
         std::vector<Origin> sampler_dwords;
-        const Origin sampler = tracer.TraceDwords(inst.args, mem.sampler_arg,
+        const Origin sampler = tracer.TraceDwords(args, mem.sampler_arg,
                                                   mem.sampler_dwords, sampler_ok, &sampler_dwords);
         if (!sampler_ok) {
             sampler_reason = sampler.kind == RefKind::Dynamic ? sampler.reason
@@ -373,7 +380,7 @@ Plan BuildPlan(const Ir::Program& program) {
                     AddShared(plan, gds ? ResourceKind::Gds : ResourceKind::Shared, mem);
                 continue;
             }
-            AddDescriptorUse(plan, tracer, inst, mem, plan.node_slots[inst.imm],
+            AddDescriptorUse(program, plan, tracer, inst, mem, plan.node_slots[inst.imm],
                              plan.node_sampler_slots[inst.imm],
                              plan.node_sampler_reasons[inst.imm]);
         }

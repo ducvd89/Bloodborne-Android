@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: operand helpers shared by the memory emitters. A resource
 // descriptor is a group of consecutive scalar registers; the helpers read each dword as an
 // ordinary b32 value so the SSA builder keeps the descriptor's provenance.

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: EXP. Targets 0..7 are MRT exports, 8 depth/stencil/sample mask,
 // 12..15 positions, 32..63 parameters. COMPR packs two 16-bit components per source VGPR; DONE
 // ends the shader and VM marks the exports of lanes outside EXEC invalid (the fragment discard).

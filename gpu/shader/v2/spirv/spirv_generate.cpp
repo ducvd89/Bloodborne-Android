@@ -1,15 +1,18 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
 
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: module assembly and the supported-subset gate. A program is
 // refused before any code is emitted when it needs an instruction, resource form or control-flow
 // shape the first slice does not lower; the corpus report counts those reasons.
 #include <algorithm>
 #include <array>
+#include <cstdio>
 
 #include "shader/v2/decode/mimg_modifiers.h"
 #include "shader/v2/spirv/spirv_builder.h"
 #include "shader/abi_v2/spec_constants.h"
+#include "shim/bb_env.h"
+#include "shim/bbport_contributors.h"
 
 namespace GcnV2::Spirv {
 
@@ -66,20 +69,60 @@ const char* StageName(Stage stage) noexcept {
     return "?";
 }
 
+namespace {
+
+/// The stage tag of the OpSource program name. GCN's own names (VS/PS/CS/ES/LS/GS/HS/DS) keep
+/// the shader-mod layer's identity obvious and stable across translator revisions.
+const char* StageTag(Stage stage) noexcept {
+    switch (stage) {
+    case Stage::Vertex:
+        return "VS";
+    case Stage::Fragment:
+        return "PS";
+    case Stage::Compute:
+        return "CS";
+    case Stage::Export:
+        return "ES";
+    case Stage::Local:
+        return "LS";
+    case Stage::Geometry:
+        return "GS";
+    case Stage::Hull:
+        return "HS";
+    case Stage::Domain:
+        return "DS";
+    }
+    return "??";
+}
+
+} // namespace
+
 Builder::Builder(const Ir::Program& program, const Cfg::Program& cfg,
                  const Cfg::Dominators& dominators, const Cfg::Tree& tree,
-                 const Plan::Plan& plan, Stage stage, const VertexExportMap* exports,
-                 u32 subgroup_size, const ComputeInfo* compute, const GeometryInfo* geometry,
-                 const TessellationInfo* tess, u32 user_data_binding, u32 user_data_mask,
-                 bool user_data_vertex, bool buffer_offsets, const VertexStageInfo* vertex,
-                 const FragmentStageInfo* fragment)
+                 const Plan::Plan& plan, Stage stage, u64 program_hash,
+                 const VertexExportMap* exports, u32 subgroup_size, const ComputeInfo* compute,
+                 const GeometryInfo* geometry, const TessellationInfo* tess,
+                 u32 user_data_binding, u32 user_data_mask, bool user_data_vertex,
+                 bool buffer_offsets, const VertexStageInfo* vertex,
+                 const FragmentStageInfo* fragment, const FloatModes* float_modes,
+                 const Inject::Program* injection, const BindlessInfo* bindless, bool table,
+                 bool table_draw_id, const ReadyInfo* ready, Plan::VsRole vs_role,
+                 const Plan::UpscaleHints* upscale)
     : program_{program}, cfg_{cfg}, dominators_{dominators}, tree_{tree}, plan_{plan},
-      stage_{stage}, exports_{exports}, subgroup_size_{subgroup_size}, compute_{compute},
+      stage_{stage}, program_hash_{program_hash}, exports_{exports},
+      subgroup_size_{subgroup_size}, compute_{compute}, float_modes_{float_modes},
       geometry_{geometry}, tess_{tess}, vertex_{vertex}, fragment_{fragment},
-      user_data_binding_{user_data_binding}, user_data_mask_{user_data_mask},
+      injection_{injection}, bindless_{bindless},
+      bindless_all_{fragment != nullptr && fragment->bindless_all},
+      scene_jitter_enabled_{stage == Stage::Vertex && vertex != nullptr && vertex->scene_jitter &&
+                            vertex->scene_jitter_address != 0 && !vertex->clip_disabled &&
+                            (vs_role == Plan::VsRole::Scene3D ||
+                             vs_role == Plan::VsRole::Skybox)},
+      table_{table}, ready_{ready}, upscale_{upscale},
+      table_draw_id_{table_draw_id && table}, user_data_binding_{user_data_binding},
+      binding_slot_{BindingSlot(stage)}, user_data_mask_{user_data_mask},
       user_data_vertex_{user_data_vertex}, buffer_offsets_{buffer_offsets},
-      module_{0x00010300u},
-      ir_of_cfg_(cfg.blocks.size(), Ir::NoBlock),
+      module_{0x00010300u}, ir_of_cfg_(cfg.blocks.size(), Ir::NoBlock),
       cfg_of_ir_(program.blocks.size(), Cfg::NoBlock), loops_(cfg.blocks.size()),
       controls_(cfg.blocks.size()), merge_owner_(cfg.blocks.size() + 1, Cfg::NoBlock),
       split_merges_(cfg.blocks.size()), split_emitted_(cfg.blocks.size(), 0) {
@@ -95,6 +138,35 @@ Builder::Builder(const Ir::Program& program, const Cfg::Program& cfg,
     value_ready_.assign(program.values.size(), 0);
     block_labels_.resize(program.blocks.size());
     cfg_labels_.assign(cfg.blocks.size(), {});
+    image_specs_.assign(plan.resources.size(), nullptr);
+    const std::vector<ImageSpecialization>* images =
+        vertex_ != nullptr     ? &vertex_->images
+        : fragment_ != nullptr ? &fragment_->images
+        : compute_ != nullptr  ? &compute_->images
+                               : nullptr;
+    if (images != nullptr) {
+        for (const auto& spec : *images) {
+            if (spec.slot < image_specs_.size()) {
+                image_specs_[spec.slot] = &spec;
+            }
+        }
+    }
+    paged_slots_.assign(plan.resources.size(), 0);
+    if (compute_ != nullptr && compute_->paged_buffer_mask != 0) {
+        // The mask counts the plan's buffers in plan order (the same order the compute binder
+        // resolves them in); the translator needs it per plan slot.
+        u32 ordinal = 0;
+        for (const Plan::Resource& resource : plan.resources) {
+            if (resource.kind != Plan::ResourceKind::Buffer &&
+                resource.kind != Plan::ResourceKind::Gds) {
+                continue;
+            }
+            if ((compute_->paged_buffer_mask & (u64{1} << ordinal)) != 0) {
+                paged_slots_[resource.slot] = 1;
+            }
+            ++ordinal;
+        }
+    }
 }
 
 bool Builder::Fail(std::string reason, std::string detail) {
@@ -130,6 +202,17 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
         // V# the draw binds and reach the plan through ResolveBufferFormats. Both lower to the
         // same unpack/pack path, so the gate is the format, not the opcode.
         if ((mem.flags & (Ir::MemTyped | Ir::MemFormatted)) != 0) {
+            // BB_V2_READY_FORMATTED: a BUFFER_LOAD_FORMAT_* read decodes the descriptor's format
+            // at run time, so there is no translation-time format to check here. The Ready gate
+            // has already refused its writes, stores, atomics and TFE.
+            if (ready_ != nullptr && ready_->allow_formatted &&
+                (mem.flags & Ir::MemTyped) == 0 && mem.kind == Ir::MemKind::BufferLoad) {
+                if (mem.words < 1 || mem.words > 4) {
+                    return Fail("buffer_form",
+                                "formatted load with " + std::to_string(mem.words) + " words");
+                }
+                return true;
+            }
             Plan::BufferFormat format;
             std::string detail;
             if (!FormatOfMem(inst, mem, format, detail)) {
@@ -192,12 +275,17 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
             return Fail("dynamic_resource", std::string("sampler:") +
                                                Plan::DynamicReasonName(reason));
         }
-        // Coarse derivatives have no SPIR-V equivalent (`Grad` is exact); the GCN LOD clamp is
-        // a maximum level, while SPIR-V MinLod is a minimum, so neither is lowered by
-        // approximation. Everything else (bias, derivatives, offsets, compare) is.
+        // Coarse derivatives take the same Grad operands as exact derivatives (SPIR-V cannot
+        // express the coarse rate; the v1 frontend lowers _CD through EmitImageGradient too).
+        // The GCN LOD clamp `cl` is a *minimum* level (the level may not be finer than cl), so
+        // SPIR-V MinLod would express it, but Shader::Profile carries no shaderResourceMinLod
+        // and the v1 frontend consumes the VGPR without reading it; lower _CL identically.
+        // BB_V2_IMAGE_MODS=0 restores the old refusal of both.
+        static const bool image_mods = !bb_env_off("BB_V2_IMAGE_MODS");
         const u32 forbidden =
-            MimgBit(GcnV2::MimgModifier::CoarseDerivative) |
-            MimgBit(GcnV2::MimgModifier::LodClamp);
+            image_mods ? 0u
+                       : (MimgBit(GcnV2::MimgModifier::CoarseDerivative) |
+                          MimgBit(GcnV2::MimgModifier::LodClamp));
         if ((mem.image_mods & forbidden) != 0) {
             return Fail("image_modifier", std::to_string(mem.image_mods) + " " +
                                              ModifierNames(mem.image_mods & forbidden));
@@ -219,15 +307,39 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
         if (mem.kind == Ir::MemKind::ImageGather && std::popcount(mem.dmask) != 1) {
             return Fail("image_dmask", "gather needs exactly one channel");
         }
-        const bool arrayed = (mem.flags & Ir::MemDa) != 0 ||
-                             (!fallback && (resource->usage & Plan::UsageArray) != 0);
+        const ImageSpecialization* spec =
+            fallback ? nullptr : ImageSpec(resource->slot);
+        const bool arrayed = spec != nullptr
+                                 ? spec->arrayed
+                                 : (mem.flags & Ir::MemDa) != 0 ||
+                                       (!fallback && (resource->usage & Plan::UsageArray) != 0);
         if (fallback && arrayed) {
             // The temporary fallback image is a non-arrayed 2D image; a vec3 coordinate
             // would not match its declared type.
             return Fail("dynamic_resource", "arrayed image without a descriptor");
         }
-        const u32 coordinates = arrayed ? 3 : 2;
-        const u32 modifier_words = ImageModifierWords(mem.image_mods);
+        // OpImageGather's image operand is 2-D (arrayed 2-D for cubes); a 1-D or 3-D image
+        // has no gather form in SPIR-V.
+        if (mem.kind == Ir::MemKind::ImageGather && spec != nullptr &&
+            spec->dim != ImageDim::Dim2D) {
+            return Fail("image_dim", "gather on a non-2D image");
+        }
+        // A compare sample needs a depth image: Vulkan's depth forms are 1-D/2-D (cubes are a
+        // 2-D array view), and an integer T# has no compare op at all.
+        const bool has_compare =
+            (mem.image_mods & MimgBit(GcnV2::MimgModifier::Pcf)) != 0 &&
+            (mem.kind == Ir::MemKind::ImageSample || mem.kind == Ir::MemKind::ImageGather);
+        if (has_compare && spec != nullptr) {
+            if (spec->sample != ImageSampleClass::Float) {
+                return Fail("image_format", "compare on an integer image");
+            }
+            if (spec->dim != ImageDim::Dim2D) {
+                return Fail("image_dim", "compare on a non-2D image");
+            }
+        }
+        const u32 coordinates =
+            spec != nullptr ? ImageCoordinateCount(spec) : (arrayed ? 3u : 2u);
+        const u32 modifier_words = ImageModifierWords(mem.image_mods, spec);
         if (mem.address_words < modifier_words + coordinates) {
             return Fail("image_coordinate", "not enough address words");
         }
@@ -281,7 +393,7 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
     }
     case Ir::MemKind::Swizzle:
         // DS_SWIZZLE_B32 permutes lanes inside a 32-lane group; it touches no shared memory.
-        if (inst.args.empty()) {
+        if (program_.Args(inst).empty()) {
             return Fail("swizzle", "missing source operand");
         }
         return true;
@@ -320,11 +432,19 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
         return true;
     }
     case Ir::MemKind::ImageAtomic: {
-        return Fail("shared_or_atomic", MemName(program_, mem));
+        // Image atomics are compute-only in this slice: the texel pointer needs a concrete
+        // storage-image format, which the dispatch's T# supplies for compute Plan images.
+        if (stage_ != Stage::Compute) {
+            return Fail("shared_or_atomic", MemName(program_, mem));
+        }
+        return true;
     }
     case Ir::MemKind::DataAppend:
     case Ir::MemKind::DataConsume: {
         const std::string_view name = MemName(program_, mem);
+        if (subgroup_size_ == 32 && stage_ == Stage::Fragment) {
+            return Fail("wave32_fragment_gds", "helper invocation cannot carry the counter update");
+        }
         if (name == "DS_ORDERED_COUNT") {
             // The ordered form has stronger ordering than the append counter; lowering it as a
             // plain atomic would lose that guarantee.
@@ -337,9 +457,9 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
         if (fallback || plan_.resources[slot].kind != Plan::ResourceKind::Gds) {
             return Fail("gds_counter", std::string(name) + " without a GDS slot");
         }
-        // The counter update is one atomic per wave, reconstructed from a 64-lane ballot and
-        // the following MBCNT. GCN wave64 is a module assumption, like LDS and DS_SWIZZLE.
-        if (subgroup_size_ != 64) {
+        // The counter update follows the logical wave: native subgroup in graphics,
+        // native64 or paired32 in compute.
+        if (subgroup_size_ != 32 && subgroup_size_ != 64) {
             return Fail("wave_size", std::string(name));
         }
         return true;
@@ -356,8 +476,12 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
         }
         const bool fallback = slot == Plan::NoSlot || slot >= plan_.resources.size();
         const Plan::Resource* resource = fallback ? nullptr : &plan_.resources[slot];
-        const bool arrayed = (mem.flags & Ir::MemDa) != 0 ||
-                             (!fallback && (resource->usage & Plan::UsageArray) != 0);
+        const ImageSpecialization* spec =
+            fallback ? nullptr : ImageSpec(resource->slot);
+        const bool arrayed = spec != nullptr
+                                 ? spec->arrayed
+                                 : (mem.flags & Ir::MemDa) != 0 ||
+                                       (!fallback && (resource->usage & Plan::UsageArray) != 0);
         if (fallback && arrayed) {
             // The temporary fallback image is non-arrayed; the query result arity would differ.
             return Fail("dynamic_resource", "arrayed image without a descriptor");
@@ -384,7 +508,10 @@ bool Builder::MemorySupported(const Ir::Inst& inst, const Ir::MemInfo& mem) {
                 return Fail("dynamic_resource", std::string("sampler:") +
                                                    Plan::DynamicReasonName(reason));
             }
-            if (mem.address_words < ((mem.flags & Ir::MemDa) != 0 ? 3u : 2u)) {
+            const u32 coordinates =
+                spec != nullptr ? ImageCoordinateCount(spec)
+                                : ((mem.flags & Ir::MemDa) != 0 ? 3u : 2u);
+            if (mem.address_words < coordinates) {
                 return Fail("image_coordinate", "not enough address words");
             }
         } else if (mem.address_words < 1) {
@@ -493,11 +620,10 @@ bool Builder::CheckSupported() {
             // LocalSize, the TGID SGPRs and the LDS window are module content, not defaults.
             return Fail("compute_info", "missing COMPUTE_* register state");
         }
-        // GCN compute is a 64-lane wave and the old pipeline asks for it explicitly
-        // (pipeline.cpp Wave64); with any other subgroup the lane masks, MBCNT and the LDS
-        // layout would not match the hardware the program was written for.
-        if (subgroup_size_ != 64) {
-            return Fail("wave_size", "compute needs a 64-lane subgroup");
+        // Both native wave64 and paired wave32 keep the guest's 64-lane numbering.
+        // The latter uses workgroup scratch, with the control-flow gate below.
+        if (subgroup_size_ != 32 && subgroup_size_ != 64) {
+            return Fail("wave_size", "compute needs subgroup size 32 or 64");
         }
         u64 threads = 1;
         for (const u32 count : compute_->num_thread) {
@@ -518,6 +644,36 @@ bool Builder::CheckSupported() {
         }
         if (system > Ir::SgprCount) {
             return Fail("compute_userdata", std::to_string(compute_->user_data_dwords));
+        }
+    }
+    if (SplitComputeWave()) {
+        bool collective = plan_.swizzle_nodes != 0;
+        bool varying_control = false;
+        const auto check_control = [&](u32 id) {
+            if (id >= program_.values.size()) return;
+            const auto& value = program_.Value(id);
+            if (value.var == Ir::NoVar) return;
+            const auto kind = Ir::VariableOf(value.var).kind;
+            varying_control |= !value.uniform && (kind == Ir::VarKind::Scc ||
+                kind == Ir::VarKind::Exec || kind == Ir::VarKind::Vcc);
+        };
+        for (const auto& block : program_.blocks) {
+            for (const auto& phi : block.phis) check_control(phi.result);
+            for (const auto& inst : block.insts) {
+                check_control(inst.result);
+                collective |= inst.op == Ir::Op::Ballot || inst.op == Ir::Op::ReadLane ||
+                              inst.op == Ir::Op::ReadFirstLane || inst.op == Ir::Op::Barrier;
+                if (Ir::IsMemoryOp(inst.op) && inst.imm < program_.mem.size()) {
+                    const auto kind = program_.mem[inst.imm].kind;
+                    collective |= kind == Ir::MemKind::DataAppend || kind == Ir::MemKind::DataConsume;
+                }
+            }
+        }
+        // Lane regions remain selects in split compute. Scalar CFG conditions are uniform
+        // within the reconstructed GCN wave; different waves rendezvous independently.
+        // Refuse malformed/varying scalar control rather than spin on a missing partner.
+        if (collective && varying_control) {
+            return Fail("wave32_workgroup_control", "wave collective with varying scalar control");
         }
     }
     if (plan_.swizzle_nodes != 0 && subgroup_size_ != 32 && subgroup_size_ != 64) {
@@ -562,8 +718,24 @@ bool Builder::CheckSupported() {
                                                             : "opaque";
                 return Fail("opaque_alu", name);
             }
+            if (stage_ != Stage::Compute && subgroup_size_ == 32 && inst.op == Ir::Op::ReadLane) {
+                bool local = false;
+                const auto args = program_.Args(inst);
+                if (args.size() >= 2 && args[1] < program_.values.size()) {
+                    const auto& value = program_.Value(args[1]);
+                    if (value.kind == Ir::ValueKind::Inst && value.block < program_.blocks.size()) {
+                        const auto& def = program_.blocks[value.block].insts[value.index];
+                        local = def.op == Ir::Op::Const && (def.imm & 63u) < 32;
+                    }
+                }
+                if (!local) return Fail("wave32_readlane", "graphics source may name absent lane 32..63");
+            }
             if (inst.op == Ir::Op::Nop) {
                 continue;
+            }
+            if (inst.op == Ir::Op::LaneRegionBegin || inst.op == Ir::Op::LaneRegionEnd ||
+                inst.op == Ir::Op::Demote) {
+                continue; // spirv_lane_region.cpp / EmitInst
             }
             if (inst.op == Ir::Op::EmitVertex || inst.op == Ir::Op::EndPrimitive) {
                 // EmitVertex/EndPrimitive exist only in a geometry program; anywhere else the
@@ -614,6 +786,31 @@ bool Builder::EmitInst(const Ir::Block& block, const Ir::Inst& inst) {
         module_.OpEndPrimitive();
         return true;
     }
+    if (inst.op == Ir::Op::Demote) {
+        if (stage_ != Stage::Fragment) {
+            return true;
+        }
+        const auto args = program_.Args(inst);
+        if (args.empty()) {
+            return Fail("demote", "missing condition");
+        }
+        module_.AddExtension("SPV_EXT_demote_to_helper_invocation");
+        module_.AddCapability(spv::Capability::DemoteToHelperInvocation);
+        const Sirit::Id keep = As(Value(args[0]), T(Basic::Bool));
+        const Sirit::Id inactive_label{module_.OpLabel()};
+        const Sirit::Id merge_label{module_.OpLabel()};
+        module_.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+        module_.OpBranchConditional(keep, merge_label, inactive_label);
+        AddLabel(inactive_label);
+        module_.OpDemoteToHelperInvocationEXT();
+        module_.OpBranch(merge_label);
+        AddLabel(merge_label);
+        block_exit_labels_[current_block_] = merge_label;
+        return true;
+    }
+    if (inst.op == Ir::Op::LaneRegionBegin || inst.op == Ir::Op::LaneRegionEnd) {
+        return EmitLaneRegion(inst);
+    }
     if (inst.op == Ir::Op::Opaque) {
         return Fail("opaque_alu", "unreachable after the supported check");
     }
@@ -631,13 +828,33 @@ bool Builder::EmitInst(const Ir::Block& block, const Ir::Inst& inst) {
     return EmitAlu(block, inst);
 }
 
+void Builder::AddLabel(Sirit::Id label) {
+    module_.AddLabel(label);
+    ++label_epoch_;
+}
+
 bool Builder::EmitBlock(const Ir::Block& block) {
     current_block_ = block.order;
-    module_.AddLabel(block_labels_[block.order]);
+    // Per-block memo: lane tests of one mask and the SubgroupLocalInvocationId load. The epoch
+    // also changes at every label a selection/lane region opens inside the block.
+    lane_bits_.clear();
+    lane_load_ = {};
+    lane_load_epoch_ = ~u64{0};
+    AddLabel(block_labels_[block.order]);
     if (state_machine_) {
         EmitStateMachinePhis(block);
     } else {
         EmitPhis(block);
+    }
+    if (!state_machine_ && block.cfg_block < controls_.size() &&
+        controls_[block.cfg_block].loop_body_label.value != 0) {
+        // Keep the guest loop header separate from a nested selection or wave rendezvous.
+        // Every edge that named this block now leaves from its body label.
+        module_.OpLoopMerge(MergeLabel(block.cfg_block), ContinueLabel(block.cfg_block),
+                            spv::LoopControlMask::MaskNone);
+        module_.OpBranch(controls_[block.cfg_block].loop_body_label);
+        AddLabel(controls_[block.cfg_block].loop_body_label);
+        block_exit_labels_[block.order] = controls_[block.cfg_block].loop_body_label;
     }
     for (const Ir::Inst& inst : block.insts) {
         if (!EmitInst(block, inst)) {
@@ -656,19 +873,47 @@ bool Builder::EmitBlock(const Ir::Block& block) {
 
 bool Builder::Run(std::vector<u32>& out, Error* error) {
     module_.AddCapability(spv::Capability::Shader);
-    // A store-only storage image is declared format-less (the binder's view carries the guest
-    // T# format); writing through it needs this capability, as the old backend's storage images
-    // (ImageFormat::Unknown) did.
+    // A storage image is written or atomically updated; without a concrete format the module
+    // needs the without-format capabilities, as the old backend's storage images did.
     for (const auto& resource : plan_.resources) {
-        if (resource.kind == Plan::ResourceKind::Image &&
-            (resource.usage & Plan::UsageStore) != 0 &&
-            (resource.usage & (Plan::UsageAtomic | Plan::UsageSample | Plan::UsageGather |
-                               Plan::UsageLoad)) == 0) {
+        if (resource.kind != Plan::ResourceKind::Image || !IsStorageImageUsage(resource)) {
+            continue;
+        }
+        const ImageSpecialization* spec = ImageSpec(resource.slot);
+        const bool formatless = spec == nullptr || spec->format == ImageFormatClass::Unknown;
+        if (formatless) {
             module_.AddCapability(spv::Capability::StorageImageWriteWithoutFormat);
-            break;
+            if ((resource.usage & Plan::UsageLoad) != 0) {
+                module_.AddCapability(spv::Capability::StorageImageReadWithoutFormat);
+            }
         }
     }
-    module_.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    // A vertex module with object motion vectors addresses the session's positions/params
+    // buffers by buffer device address, as the old backend's VertexMotion modules do; the
+    // module then needs the physical addressing model and its capability. Every other module
+    // keeps logical addressing.
+    const bool vertex_motion =
+        stage_ == Stage::Vertex && vertex_ != nullptr && vertex_->motion_vectors;
+    // BB_V2_TABLE: a table read converts the row's device address, which needs the physical
+    // addressing model for the whole module.
+    const bool paged_compute = stage_ == Stage::Compute && compute_ != nullptr &&
+                               compute_->paged_buffer_mask != 0;
+    if (ready_ != nullptr && !CheckReady()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    const bool physical =
+        vertex_motion || scene_jitter_enabled_ || table_ || paged_compute || ready_ != nullptr;
+    module_.SetMemoryModel(physical ? spv::AddressingModel::PhysicalStorageBuffer64
+                                    : spv::AddressingModel::Logical,
+                           spv::MemoryModel::GLSL450);
+    if (physical) {
+        module_.AddCapability(spv::Capability::PhysicalStorageBufferAddresses);
+        module_.AddExtension("SPV_KHR_physical_storage_buffer");
+    }
     if (stage_ == Stage::Fragment) {
         // The old backend's vertex prologue reads the draw parameters from the Vulkan builtins,
         // not from the user data (translate.cpp EmitPrologue); VertexBuiltin declares
@@ -716,6 +961,9 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
     }
 
     block_exit_labels_.assign(program_.blocks.size(), Sirit::Id{});
+    if (ready_ != nullptr) {
+        PrepareLazySharpLoads();
+    }
     for (u32 i = 0; i < program_.blocks.size(); ++i) {
         block_labels_[i] = module_.OpLabel();
         module_.Name(block_labels_[i], "block_" + std::to_string(i));
@@ -751,16 +999,63 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
 
     const Sirit::Id void_type = module_.TypeVoid();
     fn_type_ = module_.TypeFunction(void_type);
+    if (ready_ != nullptr) {
+        DeclareReadyReader();
+        DeclareReadyIndexPick();
+        if (NeedsReadyTyped()) {
+            DeclareReadyTyped();
+        }
+        if (IsVertexClass(stage_) && vertex_ != nullptr && !vertex_->pulled.empty()) {
+            DeclareVertexPull();
+        }
+    } else if (vertex_ != nullptr && !vertex_->pulled.empty()) {
+        // Pulled attributes read through the Ready page table; no other module has one.
+        Fail("vertex_pull_mode", "pulled vertex attributes need a Ready module");
+    }
     main_fn_ = module_.OpFunction(void_type, spv::FunctionControlMask::MaskNone, fn_type_);
     module_.Name(main_fn_, "main");
-    module_.AddLabel(entry_label_);
+    AddLabel(entry_label_);
+    if (ready_ != nullptr) {
+        // BB_V2_READY_LAZY_SHARP: the picked index the two arms merge into. Declared before
+        // every other function variable, as the entry block's variables must come first.
+        DeclareReadyIndexScratch();
+    }
     if (state_machine_) {
         DeclareStateMachine();
+    }
+    if (ready_ != nullptr) {
+        // Function OpVariables must be the first instructions of the first block: declare the
+        // wide reader's and the flat prologue's scratch before the page cache's stores land in
+        // the entry block.
+        DeclareReadyWide();
+        DeclareReadyFlat();
+        DeclareReadyCache();
+        // The flat row's loads are stores/branches, so they follow every declaration.
+        EmitReadyFlatPrologue();
+    }
+    if (SplitComputeWave()) {
+        InitWaveSync();
+    }
+    if (stage_ != Stage::Compute && subgroup_size_ == 32) {
+        CollectWaveMasks();
+        live_mask_ = BallotMask(ConstBool(true));
     }
     for (u32 id = 0; id < program_.values.size(); ++id) {
         if (program_.Value(id).kind == Ir::ValueKind::Entry) {
             MaterializeEntry(id);
         }
+    }
+    if (!EmitFragmentClipDistances()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
+    if (stage_ == Stage::Vertex && table_draw_id_) {
+        // BB_V2_TABLE_DRAW_ID: written once in the entry block, before any branch, so every
+        // vertex of the draw (and the fragment stage reading the flat varying) sees the row.
+        module_.OpStore(TableRowOutput(), TableRowIndex());
     }
     if (!EmitHullCopy()) {
         if (error != nullptr) {
@@ -783,10 +1078,10 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
         }
         module_.OpStore(sm_state_var_, ConstU32(StateOf(cfg_.entry)));
         module_.OpBranch(sm_header_);
-        module_.AddLabel(sm_header_);
+        AddLabel(sm_header_);
         module_.OpLoopMerge(exit_label_, sm_continue_, spv::LoopControlMask::MaskNone);
         module_.OpBranch(sm_dispatch_);
-        module_.AddLabel(sm_dispatch_);
+        AddLabel(sm_dispatch_);
         const Sirit::Id state = module_.OpLoad(T(Basic::U32), sm_state_var_);
         module_.OpSelectionMerge(sm_join_, spv::SelectionControlMask::MaskNone);
         std::vector<Sirit::Literal> literals;
@@ -811,11 +1106,11 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
                 return false;
             }
         }
-        module_.AddLabel(sm_done_);
+        AddLabel(sm_done_);
         module_.OpBranch(exit_label_);
-        module_.AddLabel(sm_join_);
+        AddLabel(sm_join_);
         module_.OpBranch(sm_continue_);
-        module_.AddLabel(sm_continue_);
+        AddLabel(sm_continue_);
         module_.OpBranch(sm_header_);
     } else {
         for (const Ir::Block& block : program_.blocks) {
@@ -834,11 +1129,18 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
         EmitContinueBlocks(Cfg::NoBlock);
         EmitDeferredSplitMerges();
     }
-    module_.AddLabel(exit_label_);
+    AddLabel(exit_label_);
     // Every path that leaves the program reaches the exit block, so the old frontend's vertex
     // epilogue belongs here: it rewrites the position the program stored (depth range, then the
-    // window-to-clip conversion), never the control flow.
-    EmitVertexEpilogue();
+    // window-to-clip conversion), never the control flow. A mod's injection runs after it, on
+    // the final clip-space position.
+    if (!EmitVertexEpilogue() || !EmitFragmentMotion()) {
+        if (error != nullptr) {
+            error->reason = reason_;
+            error->detail = detail_;
+        }
+        return false;
+    }
     module_.OpReturn();
     module_.OpFunctionEnd();
 
@@ -955,7 +1257,72 @@ bool Builder::Run(std::vector<u32>& out, Error* error) {
                                  compute_->num_thread[0], compute_->num_thread[1],
                                  compute_->num_thread[2]);
     }
+    // The FP modes are stage state: GCN applies the program's FP_DENORM/FP_ROUND registers and
+    // the old backend turns them into the execution modes below. Without them the driver runs
+    // the module with the modes of whatever shader set them before, which an iterative program
+    // (inFAMOUS's particle compute) turns into different data over a few frames. SPIR-V 1.3
+    // needs the extension for both the capability and the modes (the old backend declares it too).
+    const FloatModes* float_modes = float_modes_ != nullptr
+                                        ? float_modes_
+                                        : (compute_ != nullptr ? &compute_->float_modes : nullptr);
+    if (float_modes != nullptr && (float_modes->denorm_flush32 || float_modes->denorm_flush16 ||
+                                   float_modes->denorm_flush64 || float_modes->denorm_preserve16 ||
+                                   float_modes->denorm_preserve64 || float_modes->round_to_zero32 ||
+                                   float_modes->round_to_zero16 || float_modes->round_to_zero64 ||
+                                   float_modes->signed_zero_inf_nan16 ||
+                                   float_modes->signed_zero_inf_nan32 ||
+                                   float_modes->signed_zero_inf_nan64)) {
+        module_.AddExtension("SPV_KHR_float_controls");
+        const auto add = [&](bool enabled, spv::Capability capability, spv::ExecutionMode mode,
+                             u32 width) {
+            if (enabled) {
+                module_.AddCapability(capability);
+                module_.AddExecutionMode(main_fn_, mode, width);
+            }
+        };
+        add(float_modes->denorm_flush32, spv::Capability::DenormFlushToZero,
+            spv::ExecutionMode::DenormFlushToZero, 32);
+        add(float_modes->denorm_flush16, spv::Capability::DenormFlushToZero,
+            spv::ExecutionMode::DenormFlushToZero, 16);
+        add(float_modes->denorm_flush64, spv::Capability::DenormFlushToZero,
+            spv::ExecutionMode::DenormFlushToZero, 64);
+        add(float_modes->denorm_preserve16, spv::Capability::DenormPreserve,
+            spv::ExecutionMode::DenormPreserve, 16);
+        add(float_modes->denorm_preserve64, spv::Capability::DenormPreserve,
+            spv::ExecutionMode::DenormPreserve, 64);
+        add(float_modes->round_to_zero32, spv::Capability::RoundingModeRTZ,
+            spv::ExecutionMode::RoundingModeRTZ, 32);
+        add(float_modes->round_to_zero16, spv::Capability::RoundingModeRTZ,
+            spv::ExecutionMode::RoundingModeRTZ, 16);
+        add(float_modes->round_to_zero64, spv::Capability::RoundingModeRTZ,
+            spv::ExecutionMode::RoundingModeRTZ, 64);
+        add(float_modes->signed_zero_inf_nan16, spv::Capability::SignedZeroInfNanPreserve,
+            spv::ExecutionMode::SignedZeroInfNanPreserve, 16);
+        add(float_modes->signed_zero_inf_nan32, spv::Capability::SignedZeroInfNanPreserve,
+            spv::ExecutionMode::SignedZeroInfNanPreserve, 32);
+        add(float_modes->signed_zero_inf_nan64, spv::Capability::SignedZeroInfNanPreserve,
+            spv::ExecutionMode::SignedZeroInfNanPreserve, 64);
+    }
+    if (program_hash_ != 0) {
+        // A mod is bound to the GCN program, not to a module revision: the module bytes change
+        // with every translator edit, the program's name does not. The debug section carries it
+        // as OpSource's file name so the shader-mod layer can find the replacement by name and
+        // name its dumps GCN_<stage>_<hash>.spv. OpString must precede the OpSource that uses it.
+        std::array<char, 32> name{};
+        std::snprintf(name.data(), name.size(), "GCN_%s_%016llx", StageTag(stage_),
+                      static_cast<unsigned long long>(program_hash_));
+        const Sirit::Id file = module_.String(name.data());
+        module_.Source(spv::SourceLanguage::Unknown, 0u, file);
+    }
     out = module_.Assemble();
+    if (!out.empty()) {
+        // The SPIR-V magic is derived from the contributor table: a tampered table makes every
+        // module emitted here fail vkCreateShaderModule, and pipeline_store_v2 rejects the cache.
+        out[0] = BbContributors::SpirvHeaderMagic();
+    }
+    if (error != nullptr) {
+        error->uses_flat_ud = uses_flat_ud_;
+    }
     return true;
 }
 
@@ -972,10 +1339,14 @@ bool Generate(const Ir::Program& program, const Cfg::Program& cfg,
               const GeometryInfo* geometry, const TessellationInfo* tess,
               u32 user_data_binding, const VertexStageInfo* vertex,
               const FragmentStageInfo* fragment, u32 user_data_mask, bool user_data_vertex,
-              bool buffer_offsets) {
-    Builder builder{program, cfg, dominators, tree, plan, stage, exports, subgroup_size,
-                    compute, geometry, tess, user_data_binding, user_data_mask,
-                    user_data_vertex, buffer_offsets, vertex, fragment};
+              bool buffer_offsets, const FloatModes* float_modes,
+              const Inject::Program* injection, const BindlessInfo* bindless, bool table,
+              bool table_draw_id, u64 program_hash, const ReadyInfo* ready, Plan::VsRole vs_role,
+              const Plan::UpscaleHints* upscale) {
+    Builder builder{program, cfg, dominators, tree, plan, stage, program_hash, exports,
+                    subgroup_size, compute, geometry, tess, user_data_binding, user_data_mask,
+                    user_data_vertex, buffer_offsets, vertex, fragment, float_modes, injection,
+                    bindless, table, table_draw_id, ready, vs_role, upscale};
     return builder.Run(out, error);
 }
 

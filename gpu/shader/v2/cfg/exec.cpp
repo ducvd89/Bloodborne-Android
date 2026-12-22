@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: EXEC mask divergence analysis.
 #include "shader/v2/cfg/exec.h"
 
@@ -51,7 +51,12 @@ constexpr u32 RegisterSpace = 256;
 
 } // namespace
 
-void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out) {
+void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out,
+                 std::span<const u8> skip_inst, std::span<const u8> demote_inst) {
+    const auto is_ignored = [&](u32 i) {
+        return (i < skip_inst.size() && skip_inst[i] != 0) ||
+               (i < demote_inst.size() && demote_inst[i] != 0);
+    };
     const u32 n = u32(program.blocks.size());
     std::array<u8, RegisterSpace> saved_seen{};
     std::array<u8, RegisterSpace> saved_narrow{};
@@ -65,6 +70,9 @@ void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out) {
         }
         const Block& block = program.blocks[b];
         for (u32 i = block.begin_index; i <= block.end_index && i < insts.size(); ++i) {
+            if (is_ignored(i)) {
+                continue;
+            }
             const Inst& inst = insts[i];
             if (IsSaveExec(inst) && inst.dst_count != 0 &&
                 inst.dst[0].field == OperandField::ScalarGPR &&
@@ -94,6 +102,9 @@ void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out) {
             bool saw = new_in != 0;
             const Block& block = program.blocks[b];
             for (u32 i = block.begin_index; i <= block.end_index && i < insts.size(); ++i) {
+                if (is_ignored(i)) {
+                    continue;
+                }
                 const Inst& inst = insts[i];
                 if (!WritesExec(inst)) {
                     continue;
@@ -157,6 +168,9 @@ void AnalyzeExec(std::span<const Inst> insts, Program& program, ExecInfo* out) {
         bool last_restore = false;
         if (program.IsReachable(b)) {
             for (u32 i = block.begin_index; i <= block.end_index && i < insts.size(); ++i) {
+                if (is_ignored(i)) {
+                    continue;
+                }
                 const Inst& inst = insts[i];
                 if (!WritesExec(inst)) {
                     continue;

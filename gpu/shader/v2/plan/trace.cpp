@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader/v2/plan/trace.h"
 
 #include <utility>
@@ -22,16 +22,17 @@ bool ConstBits(const Ir::Program& program, u32 value, u64& bits) {
         return false;
     }
     const Ir::Inst& inst = program.blocks[info.block].insts[info.index];
+    const auto args = program.Args(inst);
     switch (inst.op) {
     case Op::Const:
         bits = inst.imm;
         return true;
     case Op::Copy:
     case Op::Bitcast:
-        return !inst.args.empty() && ConstBits(program, inst.args[0], bits);
+        return !args.empty() && ConstBits(program, args[0], bits);
     case Op::Lo32: {
         u64 wide = 0;
-        if (!inst.args.empty() && ConstBits(program, inst.args[0], wide)) {
+        if (!args.empty() && ConstBits(program, args[0], wide)) {
             bits = u32(wide);
             return true;
         }
@@ -39,7 +40,7 @@ bool ConstBits(const Ir::Program& program, u32 value, u64& bits) {
     }
     case Op::Hi32: {
         u64 wide = 0;
-        if (!inst.args.empty() && ConstBits(program, inst.args[0], wide)) {
+        if (!args.empty() && ConstBits(program, args[0], wide)) {
             bits = wide >> 32;
             return true;
         }
@@ -48,8 +49,8 @@ bool ConstBits(const Ir::Program& program, u32 value, u64& bits) {
     case Op::Make64: {
         u64 lo = 0;
         u64 hi = 0;
-        if (inst.args.size() == 2 && ConstBits(program, inst.args[0], lo) &&
-            ConstBits(program, inst.args[1], hi)) {
+        if (args.size() == 2 && ConstBits(program, args[0], lo) &&
+            ConstBits(program, args[1], hi)) {
             bits = lo | (hi << 32);
             return true;
         }
@@ -62,19 +63,6 @@ bool ConstBits(const Ir::Program& program, u32 value, u64& bits) {
 
 } // namespace
 
-const char* RefKindName(RefKind kind) noexcept {
-    switch (kind) {
-    case RefKind::None:
-        return "none";
-    case RefKind::UserData:
-        return "user-data";
-    case RefKind::Immediate:
-        return "immediate";
-    case RefKind::Dynamic:
-        return "dynamic";
-    }
-    return "?";
-}
 
 const char* DynamicReasonName(DynamicReason reason) noexcept {
     switch (reason) {
@@ -106,7 +94,8 @@ namespace {
 /// descriptor: the post operation only changes sampler state that lives in that one word.
 bool SameReference(const Origin& first, const Origin& next) {
     if (first.kind != next.kind || first.root != next.root || first.offset != next.offset ||
-        first.value != next.value || first.table != next.table) {
+        first.value != next.value || first.table != next.table ||
+        first.nested_table != next.nested_table || first.ptr_offset != next.ptr_offset) {
         return false;
     }
     if (first.modified == next.modified && first.patch == next.patch &&
@@ -165,7 +154,7 @@ Origin Tracer::Combine(const Origin& first, const Origin& next, bool& ok) const 
     return result;
 }
 
-Origin Tracer::TraceDwords(const std::vector<u32>& args, u32 first, u32 count, bool& ok,
+Origin Tracer::TraceDwords(std::span<const u32> args, u32 first, u32 count, bool& ok,
                            std::vector<Origin>* details) {
     ok = true;
     if (count == 0 || first == Ir::NoArg || first >= args.size() ||
@@ -227,23 +216,24 @@ Origin Tracer::TraceLane(u32 value, u32 lane, u32 depth) {
         return Dynamic(DynamicReason::Vgpr);
     }
     const Ir::Inst& inst = program.blocks[info.block].insts[info.index];
+    const auto args = program.Args(inst);
     if (inst.op == Op::Copy || inst.op == Op::Bitcast) {
-        return inst.args.empty() ? Dynamic(DynamicReason::Vgpr)
-                                 : TraceLane(inst.args[0], lane, depth + 1);
+        return args.empty() ? Dynamic(DynamicReason::Vgpr)
+                            : TraceLane(args[0], lane, depth + 1);
     }
-    if (inst.op != Op::WriteLane || inst.args.size() < 3) {
+    if (inst.op != Op::WriteLane || args.size() < 3) {
         return Dynamic(DynamicReason::Vgpr);
     }
     u64 index = 0;
-    if (!ConstBits(program, inst.args[2], index)) {
+    if (!ConstBits(program, args[2], index)) {
         return Dynamic(DynamicReason::Vgpr); // a dynamic write may overwrite any lane
     }
     // V_WRITELANE_B32 and V_READLANE_B32 use the low six bits of the lane index (see
     // ir/interp.cpp and spirv_alu.cpp), so 64 writes lane 0, not another lane.
     if ((u32(index) & 63) == lane) {
-        return Trace(inst.args[1]);
+        return Trace(args[1]);
     }
-    return TraceLane(inst.args[0], lane, depth + 1);
+    return TraceLane(args[0], lane, depth + 1);
 }
 
 Origin Tracer::TraceImpl(u32 value) {
@@ -263,13 +253,14 @@ Origin Tracer::TraceImpl(u32 value) {
     }
     if (info.kind == ValueKind::Phi) {
         const Ir::Phi& phi = program.blocks[info.block].phis[info.index];
+        const auto phi_incoming = program.Incoming(phi);
         Origin result = Dynamic(DynamicReason::Missing);
         bool have = false;
         for (const u32 cfg_pred : predecessors[info.block]) {
-            if (cfg_pred >= phi.incoming.size()) {
+            if (cfg_pred >= phi_incoming.size()) {
                 continue;
             }
-            const u32 incoming = phi.incoming[cfg_pred];
+            const u32 incoming = phi_incoming[cfg_pred];
             if (incoming == Ir::NoValue) {
                 continue;
             }
@@ -303,8 +294,9 @@ Origin Tracer::TraceImpl(u32 value) {
     }
 
     const Ir::Inst& inst = program.blocks[info.block].insts[info.index];
-    const auto arg = [&inst](u32 i) {
-        return i < inst.args.size() ? inst.args[i] : Ir::NoValue;
+    const auto args = program.Args(inst);
+    const auto arg = [args](u32 i) {
+        return i < args.size() ? args[i] : Ir::NoValue;
     };
     switch (inst.op) {
     case Op::Copy:
@@ -477,10 +469,43 @@ Origin Tracer::TraceImpl(u32 value) {
             delta += u32(offset_bits);
         }
         if (base.kind == RefKind::UserData) {
-            base.offset += delta;
-            // The address SGPR points at a constant table bound at 16384 + root, not at a
-            // value inside the user-data block.
-            base.table = true;
+            if (base.nested_table) {
+                return Dynamic(DynamicReason::Chain); // 3rd-level SRT is not traced
+            }
+            if (base.table) {
+                // 2nd-level SRT: ud[root] -> SRT1[ptr_offset] -> SRT2[delta]. Verify the high
+                // 32 bits of Make64(lo, hi) come from SRT1[ptr_offset + 4] when Make64 is present.
+                u32 addr_val = arg(mem.address_arg);
+                for (u32 d = 0; d < 16 && addr_val != Ir::NoValue && addr_val < program.values.size();
+                     ++d) {
+                    const Ir::ValueInfo& ai = program.Value(addr_val);
+                    if (ai.kind != ValueKind::Inst || ai.block == Ir::NoBlock) {
+                        break;
+                    }
+                    const Ir::Inst& ainst = program.blocks[ai.block].insts[ai.index];
+                    if ((ainst.op == Op::Copy || ainst.op == Op::Bitcast) &&
+                        !program.Args(ainst).empty()) {
+                        addr_val = program.Args(ainst)[0];
+                    } else if (ainst.op == Op::Make64 && program.Args(ainst).size() == 2) {
+                        const Origin hi = Trace(program.Args(ainst)[1]);
+                        if (hi.kind != RefKind::UserData || !hi.table || hi.nested_table ||
+                            hi.root != base.root || hi.offset != base.offset + 4u) {
+                            return Dynamic(DynamicReason::Chain);
+                        }
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                base.nested_table = true;
+                base.ptr_offset = base.offset;
+                base.offset = delta;
+            } else {
+                base.offset += delta;
+                // The address SGPR points at a constant table bound at 16384 + root, not at a
+                // value inside the user-data block.
+                base.table = true;
+            }
         } else if (base.kind == RefKind::Immediate) {
             // The address is a 64-bit constant here; keep the upper half (two pointers that
             // differ above 4 GiB must not merge into one constant resource).

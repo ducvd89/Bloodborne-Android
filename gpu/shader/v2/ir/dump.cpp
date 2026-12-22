@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader/v2/ir/dump.h"
 
 #include <algorithm>
@@ -53,12 +53,13 @@ std::string Dump(const Program& program, u32 max_blocks) {
             std::snprintf(line, sizeof(line), "  phi %s = %s [", ValueText(program, phi.result).c_str(),
                           VariableName(phi.var).c_str());
             out += line;
-            for (u32 i = 0; i < phi.incoming.size(); ++i) {
-                if (phi.incoming[i] == NoValue) {
+            const auto incoming = program.Incoming(phi);
+            for (u32 i = 0; i < incoming.size(); ++i) {
+                if (incoming[i] == NoValue) {
                     continue;
                 }
                 std::snprintf(line, sizeof(line), " b%u:%s", i,
-                              ValueText(program, phi.incoming[i]).c_str());
+                              ValueText(program, incoming[i]).c_str());
                 out += line;
             }
             out += " ]\n";
@@ -72,7 +73,7 @@ std::string Dump(const Program& program, u32 max_blocks) {
                               ValueText(program, inst.result).c_str(), OpName(inst.op));
                 out += line;
             }
-            for (const u32 arg : inst.args) {
+            for (const u32 arg : program.Args(inst)) {
                 std::snprintf(line, sizeof(line), " %s", ValueText(program, arg).c_str());
                 out += line;
             }

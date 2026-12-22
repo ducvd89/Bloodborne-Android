@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: GCN3 program decoder (bytes -> instructions), table-driven. This is
 // the step-0 decoder of docs/TRANSLATOR_ARCHITECTURE.ru.md; it has no dependency on the old
 // shadPS4 frontend.

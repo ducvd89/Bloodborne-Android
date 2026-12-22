@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: typed values -> machine registers. A 64-bit value becomes two
 // adjacent 32-bit variables (SGPR/VGPR pairs); VCC/EXEC half writes rebuild the whole mask; the
 // result modifiers (omod/clamp) are applied before this step by the vector translator.
@@ -36,11 +36,12 @@ void Emitter::WriteDstOperand(const GcnV2::InstOperand& operand, u32 value) {
     const bool wide = Is64(program, value);
     const auto store32 = [&](u32 v) -> u32 {
         const Type type = program.Value(v).type;
-        if (type == Type::B32) {
+        // A VGPR holds bits; a float written to it keeps its float type in the variable stack
+        // and only a consumer that wants the raw word pays the bitcast. Normalizing every write
+        // to B32 made every float instruction pay a bitcast at its definition and again at each
+        // use (the v2 module had 13x the old translator's OpBitcast count).
+        if (type == Type::B32 || type == Type::F32) {
             return v;
-        }
-        if (type == Type::F32) {
-            return BitcastValue(v, Type::B32);
         }
         if (BitWidth(type) < 32) {
             return ExtendValue(v, Type::B32, false);
@@ -103,9 +104,16 @@ void Emitter::WriteDstOperand(const GcnV2::InstOperand& operand, u32 value) {
         const bool masked = block != nullptr && block->divergent;
         const u32 exec = masked ? Exec() : NoValue;
         const auto define_word = [&](u32 word_var, u32 word) {
+            if (masked && DeferLaneSelect(word_var, ValueOfVar(word_var))) {
+                DefineVar(word_var, word); // the block's end restores the inactive lanes
+                return;
+            }
             if (masked) {
+                // The register may hold a float from an earlier float write; the select result
+                // keeps the new value's type, the old value is reinterpreted to it.
+                const u32 old = EnsureType(ValueOfVar(word_var), program.Value(word).type);
                 word = Emit(Op::LaneSelect, program.Value(word).type, false,
-                            {exec, word, ValueOfVar(word_var)});
+                            {exec, word, old});
             }
             DefineVar(word_var, word);
         };
@@ -135,7 +143,8 @@ void Emitter::WriteDstOperand(const GcnV2::InstOperand& operand, u32 value) {
         if (program.Value(value).type == Type::U1) {
             DefineVar(var, value);
         } else {
-            DefineVar(var, Emit(Op::ICmp, Type::U1, true, {value, Const32(0)},
+            const u32 bits = EnsureType(value, Type::B32);
+            DefineVar(var, Emit(Op::ICmp, Type::U1, true, {bits, Const32(0)},
                                 u32(IntCond::Ne)));
         }
         break;

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SPIRV-Tools validation in the Vulkan 1.1 environment, shared by the shadow mode and the
 // runtime adapter. Without SPIRV-Tools the build trusts the generator (BB_HAVE_SPIRV_TOOLS is
 // set by CMake when the library is found).

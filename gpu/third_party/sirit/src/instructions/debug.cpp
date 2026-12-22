@@ -28,6 +28,18 @@ Id Module::String(std::string_view string) {
     return *debug << OpId{spv::Op::OpString} << string << EndOp{};
 }
 
+Id Module::Source(spv::SourceLanguage source_language, Literal language_version,
+                  std::optional<Id> file, std::string_view source) {
+    debug->Reserve(3 + (file.has_value() ? 1u : 0u) + WordsInString(source));
+    *debug << spv::Op::OpSource << source_language << language_version << file;
+    if (!source.empty()) {
+        // An omitted source operand and an empty string are both legal, but the shorter form
+        // leaves the debug section to the file name the caller actually wrote.
+        *debug << source;
+    }
+    return *debug << EndOp{};
+}
+
 Id Module::OpLine(Id file, Literal line, Literal column) {
     debug->Reserve(4);
     return *debug << spv::Op::OpLine << file << line << column << EndOp{};

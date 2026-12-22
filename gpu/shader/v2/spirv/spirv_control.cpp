@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 5: structured control flow. The step-2 tree supplies the selection
 // merge of every If and the loop merge of every Loop; the emitter adds one synthetic continue
 // block per loop so a loop may have several back edges (OpLoopMerge has one continue target).
@@ -66,6 +66,10 @@ Sirit::Id Builder::MergeLabel(u32 header) {
         return split_merges_[header];
     }
     return CfgLabel(MergeOf(header));
+}
+
+Sirit::Id Builder::SelectionMergeLabel(u32 header) {
+    return CfgLabel(header < controls_.size() ? controls_[header].selection_merge : Cfg::NoBlock);
 }
 
 /// The split header of the innermost construct that ends at `to_cfg` and contains `from_cfg`.
@@ -137,7 +141,7 @@ void Builder::EmitSplitMerge(u32 header) {
     // The split block dominates the shared merge block when every edge to it comes from
     // this construct, so it is emitted right before that block: SPIR-V requires a block to
     // appear after its dominator.
-    module_.AddLabel(split);
+    AddLabel(split);
     std::vector<Sirit::Id> values;
     const u32 ir_block =
         merge_cfg < cfg_.blocks.size() ? ir_of_cfg_[merge_cfg] : Ir::NoBlock;
@@ -342,20 +346,41 @@ bool Builder::CollectControl(const Cfg::Node& node) {
     };
     if (node.kind == NodeKind::If && node.block < controls_.size()) {
         // A block carries one merge instruction, so a loop header cannot also be a selection
-        // header. The common loop condition (its post-dominator is the loop merge) is covered
-        // by OpLoopMerge alone; any other selection merge would need a split of the header
-        // block, which the emitter does not build. Refuse instead of emitting an unstructured
-        // branch the validator rejects.
-        if (controls_[node.block].loop_header != Cfg::NoBlock && node.merge != Cfg::NoBlock &&
-            node.merge != MergeOf(node.block)) {
-            return Fail("loop_header_selection",
-                        "block " + std::to_string(node.block) + " is a loop header with a " +
-                            "selection merge at " + std::to_string(node.merge));
+        // header. When the If's selection merge is not owned by another construct, the emitter
+        // splits the header block: it ends with OpLoopMerge and a branch to a label holding
+        // the block's instructions, which declares the selection merge. A selection merge a
+        // construct already claimed (or a continue target that only a split block can name)
+        // keeps the refusal: that needs a second split block the emitter does not build here.
+        const bool split_loop =
+            controls_[node.block].loop_header != Cfg::NoBlock && node.merge != Cfg::NoBlock &&
+            node.merge != MergeOf(node.block);
+        if (split_loop) {
+            const bool shared =
+                node.merge >= cfg_.blocks.size() || node.merge == node.block ||
+                (merge_owner_[node.merge] != Cfg::NoBlock &&
+                 merge_owner_[node.merge] != node.block) ||
+                (IsLoopHeader(node.merge) && dominators_.Dominates(node.merge, node.block));
+            if (shared) {
+                return Fail("loop_header_selection",
+                            "block " + std::to_string(node.block) +
+                                " is a loop header with a shared selection merge at " +
+                                std::to_string(node.merge));
+            }
+            merge_owner_[node.merge] = node.block;
+            controls_[node.block].selection_merge = node.merge;
+            // The loop split of this same header may already have allocated the label the
+            // block's instructions move into; one label holds both constructs.
+            if (controls_[node.block].loop_body_label.value == 0) {
+                controls_[node.block].loop_body_label = module_.OpLabel();
+                module_.Name(controls_[node.block].loop_body_label,
+                             "loop_sel_" + std::to_string(node.block));
+            }
+        } else {
+            if (!claim_merge(node.block, node.merge)) {
+                return false;
+            }
+            controls_[node.block].selection_merge = node.merge;
         }
-        if (!claim_merge(node.block, node.merge)) {
-            return false;
-        }
-        controls_[node.block].selection_merge = node.merge;
     }
     if (node.kind == NodeKind::Loop && node.header < controls_.size()) {
         if (!claim_merge(node.header, node.merge)) {
@@ -368,6 +393,39 @@ bool Builder::CollectControl(const Cfg::Node& node) {
         module_.Name(loop.continue_label, "continue_" + std::to_string(node.header));
         continue_labels_[node.header] = loop.continue_label;
         controls_[node.header].loop_header = node.header;
+        bool memory_guard = false;
+        bool has_lane_region = false;
+        const u32 ir = ir_of_cfg_[node.header];
+        if (ir != Ir::NoBlock) {
+            for (const auto& inst : program_.blocks[ir].insts) {
+                if (((inst.op == Ir::Op::ImageStore || inst.op == Ir::Op::ImageAtomic ||
+                      inst.op == Ir::Op::SharedStore) && inst.imm < program_.mem.size() &&
+                     program_.mem[inst.imm].exec_arg != Ir::NoArg) ||
+                    inst.op == Ir::Op::Demote) {
+                    memory_guard = true;
+                }
+                if (inst.op == Ir::Op::LaneRegionBegin) {
+                    has_lane_region = true;
+                }
+            }
+        }
+        // BB_V2_READY_PAGE_CACHE / BB_V2_READY_SRT_DIRECT: a cached or wide reader's check is
+        // an inline if, so a read in a loop header would move this block's OpLoopMerge into the
+        // if's merge block and leave the back edge pointing at the header label: not a loop
+        // header any more. Give such a header its body label exactly as the rendezvous and
+        // memory-guard loops take one.
+        const bool ready_inline_read =
+            ready_ != nullptr && ready_->ReadsRealData() &&
+            (ready_->page_cache || ready_->srt_direct);
+        if ((SplitComputeWave() || memory_guard || ready_inline_read || has_lane_region) &&
+            controls_[node.header].loop_body_label.value == 0) {
+            // Rendezvous loops and memory EXEC guards need their own merge. Keep them inside
+            // the guest loop without moving its OpLoopMerge off the back-edge target. An If
+            // at this header may have allocated the same body label already.
+            controls_[node.header].loop_body_label = module_.OpLabel();
+            module_.Name(controls_[node.header].loop_body_label,
+                         "loop_wave_" + std::to_string(node.header));
+        }
     }
     for (const Cfg::Node& child : node.children) {
         if (!CollectControl(child)) {
@@ -508,7 +566,7 @@ void Builder::EmitContinueBlocks(u32 merge_cfg) {
             continue;
         }
         loop.emitted = true;
-        module_.AddLabel(loop.continue_label);
+        AddLabel(loop.continue_label);
         EmitContinuePhis(loop.header, loop.continue_label);
         module_.OpBranch(CfgLabel(loop.header));
     }
@@ -519,10 +577,19 @@ void Builder::EmitTerminator(const Ir::Block& block) {
     const u32 cfg_block = block.cfg_block;
     const Cfg::Block& cfg = cfg_.blocks[cfg_block];
     const bool loop_header = controls_[cfg_block].loop_header != Cfg::NoBlock;
+    const bool split_loop = controls_[cfg_block].loop_body_label.value != 0;
     // The merge instruction must immediately precede the branch, so every lazily emitted
     // operand (entry-value loads, bitcasts) has to be materialized before it.
     const auto emit_merge = [&]() {
-        if (loop_header) {
+        if (split_loop) {
+            // The loop merge is on the header block (EmitBlock); this one is the selection
+            // header the split gave the block's own If. A one-target block needs no merge.
+            if (cfg.succ.size() == 2 && controls_[cfg_block].selection_merge != Cfg::NoBlock &&
+                controls_[cfg_block].selection_merge != MergeOf(cfg_block)) {
+                module_.OpSelectionMerge(SelectionMergeLabel(cfg_block),
+                                         spv::SelectionControlMask::MaskNone);
+            }
+        } else if (loop_header) {
             module_.OpLoopMerge(MergeLabel(cfg_block), ContinueLabel(cfg_block),
                                 spv::LoopControlMask::MaskNone);
         } else if (cfg.succ.size() == 2) {
@@ -595,8 +662,8 @@ void Builder::PatchPhis() {
             if (it != split_values_.end() && record.phi_index < it->second.size()) {
                 value = it->second[record.phi_index];
             }
-        } else if (key < phi.incoming.size()) {
-            value = Value(phi.incoming[key]);
+        } else if (key < program_.Incoming(phi).size()) {
+            value = Value(program_.Incoming(phi)[key]);
         }
         if (value.value == 0) {
             value = Undef(TypeOf(phi.type));

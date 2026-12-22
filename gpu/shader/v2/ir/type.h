@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: value types of the SSA IR. A machine register always stores
 // raw bits (b32/b64); f32/f16/u1 values appear between instructions and are converted with
 // explicit Bitcast/ZeroExtend nodes, so a register's SSA value has one storage type.

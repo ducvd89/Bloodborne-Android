@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: the whole-function state machine used when the CFG does not fit the
 // structured tree (irreducible SCCs, several loop exits, shared code on two branches).
 #include "shader/v2/cfg/structure_internal.h"

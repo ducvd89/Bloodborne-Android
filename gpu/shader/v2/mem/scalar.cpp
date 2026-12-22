@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: SMRD. S_LOAD_DWORD* reads a constant table through a 64-bit
 // pointer in user data; S_BUFFER_LOAD_DWORD* reads through a four-dword V# in scalar registers.
 // The offset field is a dword index in this port (as in the old frontend); the offset value

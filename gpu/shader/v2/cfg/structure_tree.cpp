@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: recursive structuring by immediate post-dominators and natural loops.
 #include "shader/v2/cfg/structure_internal.h"
 
@@ -13,9 +13,13 @@ using GcnV2::Inst;
 
 class Builder {
 public:
-    Builder(const Program& program_, const Dominators& dominators_, const LoopInfo& loops_)
+    /// `rotated_headers`: a conditional in a loop may take a guard's continuation as its merge
+    /// (LoopMerge). Only a retry after the plain structuring failed uses it, so a program that
+    /// structured before keeps exactly its old tree (inFAMOUS 204f45fe changed shape otherwise).
+    Builder(const Program& program_, const Dominators& dominators_, const LoopInfo& loops_,
+            bool rotated_headers_ = false)
         : program{program_}, dominators{dominators_}, loops{loops_},
-          visited(program_.blocks.size(), 0) {}
+          visited(program_.blocks.size(), 0), rotated_headers{rotated_headers_} {}
 
     [[nodiscard]] bool Build(Node& root) {
         return BuildRegion(program.entry, program.exit, NoBlock, root);
@@ -39,6 +43,131 @@ private:
 
     [[nodiscard]] bool InLoop(u32 loop, u32 block) const {
         return loops.Contains(loop, block);
+    }
+
+    /// An edge that ends the current arm of a branch: a break to the loop merge, a continue to
+    /// the header, or the program exit. Such an arm never reaches the selection's merge.
+    [[nodiscard]] bool LeavesLoop(u32 loop, u32 target) const {
+        const Loop& info = loops.loops[loop];
+        return target == info.header || target == info.merge ||
+               target >= program.blocks.size() || !InLoop(loop, target);
+    }
+
+    /// A guard block: inside the loop, entered before the body, whose only non-leaving
+    /// successor is `continuation`. The rotated GCN loop header
+    /// (`if (c1) body else if (c2) break else body`) has one.
+    [[nodiscard]] bool GuardContinuation(u32 loop, u32 block, u32& continuation) const {
+        const Loop& info = loops.loops[loop];
+        if (block == info.header || block >= program.blocks.size() || !InLoop(loop, block)) {
+            return false;
+        }
+        bool leaves = false;
+        u32 inside = NoBlock;
+        for (const Edge& edge : program.blocks[block].succ) {
+            const u32 target = edge.target == NoBlock ? program.exit : edge.target;
+            if (LeavesLoop(loop, target)) {
+                leaves = true;
+                continue;
+            }
+            if (inside != NoBlock) {
+                return false;
+            }
+            inside = target;
+        }
+        continuation = inside;
+        return leaves && inside != NoBlock;
+    }
+
+    /// A guard the loop header enters directly: the header branches to it, and one of its
+    /// arms leaves the loop while the other continues to the body. Its selection merge is
+    /// that continuation, not the global post-dominator (the loop merge).
+    [[nodiscard]] bool HeaderGuard(u32 loop, u32 block, u32& continuation) const {
+        const Loop& info = loops.loops[loop];
+        // Only a branch at the header makes a block its guard; a header with one successor
+        // enters the body directly.
+        if (program.blocks[info.header].succ.size() != 2 ||
+            !GuardContinuation(loop, block, continuation)) {
+            return false;
+        }
+        for (const Edge& edge : program.blocks[info.header].succ) {
+            if ((edge.target == NoBlock ? program.exit : edge.target) == block) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Whether `target` is reachable from `from` without taking a break or continue edge. A
+    /// rotated loop header's other arm reaches the body directly, not the guard.
+    [[nodiscard]] bool ReachesWithoutLeaving(u32 loop, u32 from, u32 target) const {
+        if (from == target) {
+            return true;
+        }
+        if (from >= program.blocks.size() || !InLoop(loop, from)) {
+            return false;
+        }
+        std::vector<u8> seen(program.blocks.size(), 0);
+        std::vector<u32> work{from};
+        seen[from] = 1;
+        while (!work.empty()) {
+            const u32 node = work.back();
+            work.pop_back();
+            for (const Edge& edge : program.blocks[node].succ) {
+                const u32 next = edge.target == NoBlock ? program.exit : edge.target;
+                if (LeavesLoop(loop, next)) {
+                    continue;
+                }
+                if (next == target) {
+                    return true;
+                }
+                if (next < seen.size() && seen[next] == 0) {
+                    seen[next] = 1;
+                    work.push_back(next);
+                }
+            }
+        }
+        return false;
+    }
+
+    /// The selection merge of a conditional inside a loop. The global post-dominator is the
+    /// merge of the whole loop whenever the exit or the back edge is on the other arm, but a
+    /// break/continue arm never reaches the selection merge: the other arm's continuation is
+    /// the structured merge. A rotated GCN loop header (`if (c1) body else if (c2) break else
+    /// body`) otherwise names the guard block as its merge; the body is then reached from the
+    /// guard after it was already emitted for the taken arm and the whole program falls back to
+    /// the state machine.
+    [[nodiscard]] u32 LoopMerge(u32 block, u32 merge, u32 loop) const {
+        const Loop& info = loops.loops[loop];
+        if (program.blocks[block].succ.size() != 2) {
+            return merge;
+        }
+        const Block& cond = program.blocks[block];
+        const u32 a = cond.succ[0].target == NoBlock ? program.exit : cond.succ[0].target;
+        const u32 b = cond.succ[1].target == NoBlock ? program.exit : cond.succ[1].target;
+        const bool merge_inside = merge < program.blocks.size() && merge != info.header &&
+                                  merge != info.merge && InLoop(loop, merge);
+        u32 continuation = NoBlock;
+        // 7: taken 9 (body), fallthrough 8 (guard: break to the merge or 9). pd[7] is 8
+        // because every exit passes through it. The structured merge is the body: the guard's
+        // continuation. It does not apply when the other arm itself reaches the guard (a
+        // plain if/else that joins at its fallthrough block).
+        if (block == info.header) {
+            if (GuardContinuation(loop, a, continuation) && continuation == b &&
+                !ReachesWithoutLeaving(loop, b, a)) {
+                return b;
+            }
+            if (GuardContinuation(loop, b, continuation) && continuation == a &&
+                !ReachesWithoutLeaving(loop, a, b)) {
+                return a;
+            }
+            return merge;
+        }
+        // The header's guard is emitted from the header's first arm; its own pd is the loop
+        // merge, but that arm breaks and never reaches it.
+        if (!merge_inside && HeaderGuard(loop, block, continuation)) {
+            return continuation;
+        }
+        return merge;
     }
 
     [[nodiscard]] bool EmitStop(u32 stop, u32 loop, Node& out) {
@@ -151,9 +280,12 @@ private:
         if (info.succ.size() != 2) {
             return Fail(block, "more than two successors");
         }
-        const u32 merge = dominators.pd[block];
+        u32 merge = dominators.pd[block];
         if (merge == NoBlock || merge == block) {
             return Fail(block, "conditional block has no usable post-dominator");
+        }
+        if (loop != NoBlock && rotated_headers) {
+            merge = LoopMerge(block, merge, loop);
         }
         Node if_node{NodeKind::If};
         if_node.block = block;
@@ -201,6 +333,7 @@ private:
     const Dominators& dominators;
     const LoopInfo& loops;
     std::vector<u8> visited;
+    bool rotated_headers = false;
     StructureStats stats;
     std::string reason;
 };
@@ -211,12 +344,20 @@ bool BuildStructured(const Program& program, const Dominators& dominators, const
                      Node& root, StructureStats& stats, std::string& reason) {
     root = Node{NodeKind::Sequence};
     Builder builder{program, dominators, loops};
-    if (!builder.Build(root)) {
-        reason = builder.Reason();
-        return false;
+    if (builder.Build(root)) {
+        stats = builder.Stats();
+        return true;
     }
-    stats = builder.Stats();
-    return true;
+    // A rotated loop header (Bloodborne 42f2a521) reaches its body twice with the plain merges:
+    // retry with LoopMerge before the state machine.
+    root = Node{NodeKind::Sequence};
+    Builder rotated{program, dominators, loops, true};
+    if (rotated.Build(root)) {
+        stats = rotated.Stats();
+        return true;
+    }
+    reason = builder.Reason();
+    return false;
 }
 
 } // namespace GcnV2::Cfg

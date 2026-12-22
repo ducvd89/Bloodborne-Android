@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader/v2/ir/defs.h"
 
 #include <algorithm>
@@ -301,7 +301,9 @@ bool WritesScc(const GcnV2::Inst& inst) {
 }
 
 void CollectDefinitionBlocks(std::span<const GcnV2::Inst> insts, const Cfg::Program& cfg,
-                             std::vector<std::vector<u32>>& def_blocks) {
+                             std::vector<std::vector<u32>>& def_blocks,
+                             std::span<const u8> skip_inst,
+                             std::span<const u8> demote_inst) {
     def_blocks.assign(VarCount, {});
     std::vector<u32> writes;
     for (u32 b = 0; b < cfg.blocks.size(); ++b) {
@@ -310,6 +312,10 @@ void CollectDefinitionBlocks(std::span<const GcnV2::Inst> insts, const Cfg::Prog
         }
         const Cfg::Block& block = cfg.blocks[b];
         for (u32 i = block.begin_index; i <= block.end_index && i < insts.size(); ++i) {
+            if ((i < skip_inst.size() && skip_inst[i] != 0) ||
+                (i < demote_inst.size() && demote_inst[i] != 0)) {
+                continue;
+            }
             writes.clear();
             CollectWrites(insts[i], writes);
             for (const u32 var : writes) {

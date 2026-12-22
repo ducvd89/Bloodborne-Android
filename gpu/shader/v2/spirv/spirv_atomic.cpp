@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 6: buffer and LDS atomics. Buffers are StorageBuffers at their plan
 // slot, addressed like the v2 loads/stores (GCN in-buffer byte offset); LDS is the Workgroup
 // array. The GCN result is the old value and is written only for GLC / _RTN forms, so the
@@ -102,31 +102,50 @@ bool Builder::EmitBufferAtomic(const Ir::Inst& inst, const Ir::MemInfo& mem) {
     const std::string_view name =
         mem.name < program_.mem_names.size() ? std::string_view(program_.mem_names[mem.name])
                                              : std::string_view("?");
+    // BB_LAYER_MEMORY: a paged slot's binding is its record, not the V# range; the atomic
+    // addressing has no page-table lowering here.
+    if (const u32 paged_slot = MemSlot(inst);
+        paged_slot != Plan::NoSlot && PagedSlot(paged_slot)) {
+        return Fail("paged_atomic", std::string(name));
+    }
     AtomicOp op{};
     if (mem.size != 4 || !ParseBufferAtomic(name, op)) {
         return Fail("buffer_atomic", std::string(name));
     }
     const bool implicit = op == AtomicOp::Inc || op == AtomicOp::Dec;
     const u32 data_words = op == AtomicOp::CmpSwap ? 2u : implicit ? 0u : 1u;
+    const auto args = program_.Args(inst);
     if (data_words != 0 && (mem.data_arg == Ir::NoArg ||
-                            mem.data_arg + data_words > inst.args.size())) {
+                            mem.data_arg + data_words > args.size())) {
         return Fail("memory_payload", std::string(name));
     }
-    const Sirit::Id buffer = BufferForMem(inst, mem);
-    if (buffer.value == 0) {
-        return Fail("dynamic_resource", std::string(name));
-    }
     const Sirit::Id address = BufferAddress(inst, mem);
-    const Sirit::Id index =
-        module_.OpShiftRightLogical(T(Basic::U32), AsU32(address), ConstU32(2));
-    const Sirit::Id pointer = module_.OpAccessChain(
-        Ptr(spv::StorageClass::StorageBuffer, T(Basic::U32)), buffer, ConstU32(0), index);
+    const u32 slot = MemSlot(inst);
+    const bool table_buf = UsesTableBuffer(slot);
+    Sirit::Id pointer{};
+    Sirit::Id in_range{};
+    if (table_buf) {
+        pointer = TableRangePointer(slot, address, 4u, T(Basic::U32), in_range,
+                                    /*require_dword_aligned=*/true);
+        if (pointer.value == 0) {
+            return false;
+        }
+    } else {
+        const Sirit::Id buffer = BufferForMem(inst, mem);
+        if (buffer.value == 0) {
+            return Fail("dynamic_resource", std::string(name));
+        }
+        const Sirit::Id index =
+            module_.OpShiftRightLogical(T(Basic::U32), AsU32(address), ConstU32(2));
+        pointer = module_.OpAccessChain(
+            Ptr(spv::StorageClass::StorageBuffer, T(Basic::U32)), buffer, ConstU32(0), index);
+    }
     // GCN atomics have no ordering beyond the instruction: relaxed, device scope for the
     // globally visible buffer. GLC selects the old-value result; SLC only widens the cache
     // level and needs no SPIR-V operand without the Vulkan memory model.
     const Sirit::Id scope = ConstU32(u32(spv::Scope::Device));
     const Sirit::Id semantics = ConstU32(0);
-    const auto value = [&](u32 arg) { return AsU32(Value(inst.args[mem.data_arg + arg])); };
+    const auto value = [&](u32 arg) { return AsU32(Value(args[mem.data_arg + arg])); };
     // A lane outside the wave's EXEC must not touch the buffer: its payload is the old
     // (undefined) register value, and an unguarded atomic adds that garbage to the counter.
     const std::vector<u32> results = MemResults(inst.imm);
@@ -134,7 +153,8 @@ bool Builder::EmitBufferAtomic(const Ir::Inst& inst, const Ir::MemInfo& mem) {
     Sirit::Id merge{};
     Sirit::Id body{};
     Sirit::Id from{};
-    if (!BeginExecGuard(inst, mem, merge, &body, &from)) {
+    if (!(table_buf ? BeginStoreGuard(inst, mem, in_range, merge, &body, &from)
+                    : BeginExecGuard(inst, mem, merge, &body, &from))) {
         return false;
     }
     Sirit::Id old{};
@@ -195,20 +215,21 @@ bool Builder::EmitSharedAtomic(const Ir::Inst& inst, const Ir::MemInfo& mem) {
         mem.name < program_.mem_names.size() ? std::string_view(program_.mem_names[mem.name])
                                              : std::string_view("?");
     AtomicOp op{};
+    const auto args = program_.Args(inst);
     if (stage_ != Stage::Compute || mem.size != 4 || (mem.flags & Ir::MemDual) != 0 ||
-        mem.address_arg == Ir::NoArg || mem.address_arg >= inst.args.size() ||
+        mem.address_arg == Ir::NoArg || mem.address_arg >= args.size() ||
         !ParseSharedAtomic(name, op)) {
         return Fail("shared_atomic", std::string(name));
     }
     const bool implicit = op == AtomicOp::Inc || op == AtomicOp::Dec;
     const u32 data_words = op == AtomicOp::CmpSwap ? 2u : implicit ? 0u : 1u;
     if (data_words != 0 && (mem.data_arg == Ir::NoArg ||
-                            mem.data_arg + data_words > inst.args.size())) {
+                            mem.data_arg + data_words > args.size())) {
         return Fail("memory_payload", std::string(name));
     }
     const Sirit::Id lds = LdsVar();
     const Sirit::Id address = module_.OpIAdd(
-        T(Basic::U32), AsU32(Value(inst.args[mem.address_arg])), ConstU32(mem.ds_offset));
+        T(Basic::U32), AsU32(Value(args[mem.address_arg])), ConstU32(mem.ds_offset));
     const Sirit::Id index =
         module_.OpShiftRightLogical(T(Basic::U32), address, ConstU32(2));
     const Sirit::Id pointer = module_.OpAccessChain(
@@ -217,7 +238,7 @@ bool Builder::EmitSharedAtomic(const Ir::Inst& inst, const Ir::MemInfo& mem) {
     // S_BARRIER as the only cross-wave ordering the hardware offers.
     const Sirit::Id scope = ConstU32(u32(spv::Scope::Workgroup));
     const Sirit::Id semantics = ConstU32(0);
-    const auto value = [&](u32 arg) { return AsU32(Value(inst.args[mem.data_arg + arg])); };
+    const auto value = [&](u32 arg) { return AsU32(Value(args[mem.data_arg + arg])); };
     // A lane outside EXEC must not update LDS: the v2 register writeback leaves its payload at
     // the old (possibly undefined) value, which an unguarded atomic would write into the array.
     const std::vector<u32> results = MemResults(inst.imm);

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader/v2/slice.h"
 
 namespace GcnV2::Slice {
@@ -16,7 +16,20 @@ bool ContiguousMask(u32 mask) {
 
 bool ProgramCompatible(const Ir::Program& program, const Plan::Plan& plan, Spirv::Stage stage,
                        std::string& reason) {
-    if (stage != Spirv::Stage::Vertex && stage != Spirv::Stage::Fragment) {
+    // The multi-stage configurations translate the copy/export and local programs as
+    // Stage::Export/Stage::Local, the hull and domain stages as Stage::Hull/Stage::Domain, and
+    // the geometry stage as Stage::Geometry; the slice gate below reads their memory kinds too.
+    switch (stage) {
+    case Spirv::Stage::Vertex:
+    case Spirv::Stage::Fragment:
+    case Spirv::Stage::Compute:
+    case Spirv::Stage::Export:
+    case Spirv::Stage::Local:
+    case Spirv::Stage::Geometry:
+    case Spirv::Stage::Hull:
+    case Spirv::Stage::Domain:
+        break;
+    default:
         reason = "stage";
         return false;
     }
@@ -52,15 +65,11 @@ bool ProgramCompatible(const Ir::Program& program, const Plan::Plan& plan, Spirv
             }
             break;
         case Ir::MemKind::Interp:
-            // V_INTERP_P1_F32 (0) and V_INTERP_P2_F32 (1) are the two halves of one host
-            // interpolation: EmitInterp returns the P1 destination unchanged (the old
-            // translator's P1 writes nothing when the host interpolates) and P2 reads the whole
-            // input value. V_INTERP_MOV_F32 (2) reads a per-vertex or flat parameter register
-            // the module does not model, so it stays refused.
-            if (mem.interp_mode == 2) {
-                reason = "interp_mode";
-                return false;
-            }
+            // P1/P2/MOV are all modeled by the emitter: P2's qualifier is resolved from the
+            // draw's barycentric allocation and MOV reads the flat value; a non-flat per-vertex
+            // MOV is refused there as interp_pervertex. A module that cannot name its source
+            // VGPR is refused with interp_source, so the program gate has no interpolation
+            // condition to add.
             break;
         default:
             break;

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: the payload of a typed memory, export or interpolation node.
 // One machine instruction becomes one or more IR nodes (one per result dword, as the IR has a
 // single result per node); every node carries the same MemInfo plus its `word` index. The

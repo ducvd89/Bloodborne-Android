@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader/v2/ir/build.h"
 
 #include <utility>
 
 #include "shader/v2/cfg/exec.h"
+#include "shader/v2/cfg/exec_lift.h"
 #include "shader/v2/cfg/loops.h"
 #include "shader/v2/ir/defs.h"
 #include "shader/v2/ir/dominance.h"
@@ -15,7 +16,7 @@ namespace GcnV2::Ir {
 
 bool BuildIr(std::span<const GcnV2::Inst> insts, const Cfg::Program& cfg,
              const Cfg::Dominators& dominators, const Cfg::Tree& tree, Program& out,
-             BuildError* error) {
+             BuildError* error, const Cfg::ExecLiftInfo* exec_lifts) {
     out = Program{};
     out.machine_instructions = insts.size();
     std::vector<u32> order;
@@ -44,12 +45,14 @@ bool BuildIr(std::span<const GcnV2::Inst> insts, const Cfg::Program& cfg,
     }
 
     std::vector<std::vector<u32>> def_blocks;
-    CollectDefinitionBlocks(insts, cfg, def_blocks);
+    CollectDefinitionBlocks(insts, cfg, def_blocks,
+                            exec_lifts != nullptr ? exec_lifts->skip_inst : std::span<const u8>{},
+                            exec_lifts != nullptr ? exec_lifts->demote_inst : std::span<const u8>{});
     std::vector<std::vector<u32>> frontier;
     ComputeDominanceFrontier(cfg, dominators, frontier);
     InsertPhis(cfg, out, def_blocks, frontier);
 
-    Emitter emitter{insts, cfg, dominators, out};
+    Emitter emitter{insts, cfg, dominators, out, exec_lifts};
     emitter.Run();
     return true;
 }

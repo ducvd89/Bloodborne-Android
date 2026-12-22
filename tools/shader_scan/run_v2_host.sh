@@ -13,7 +13,7 @@ jobs=${BB_HOST_JOBS:-4}
 prefix=${BB_HOST_PREFIX:-$(brew --prefix 2>/dev/null || echo /usr)}
 sirit=$root/gpu/third_party/sirit
 flags=(-std=c++23 -O2 -DBB_HAVE_SPIRV_TOOLS=1 -Wno-deprecated-declarations
-    -I"$root/gpu" -I"$root/gpu/shader/v2_compat" -I"$root/gpu/shim" -I"$root/gpu/shadps4"
+    -I"$root/gpu/shader/v2_compat" -I"$root/gpu" -I"$root/gpu/shim" -I"$root/gpu/shadps4"
     -I"$root/gpu/third_party/gcn/include" -I"$sirit/include" -I"$sirit/src"
     -I"$sirit/externals/SPIRV-Headers/include" -isystem "$prefix/include")
 for dir in ${BB_HOST_INCLUDES:-}; do flags+=(-isystem "$dir"); done
@@ -23,7 +23,7 @@ compile() { # <object name> <source> [flags...]
     [[ $object -nt $source ]] || clang++ "${flags[@]}" "$@" -c "$source" -o "$object"
 }
 
-sources=("$root"/gpu/shader/v2/*.cpp "$root"/gpu/shader/v2/*/*.cpp "$sirit"/src/*.cpp
+sources=("$root"/tools/shader_scan/host/stubs.cpp "$root"/gpu/shader/v2/*.cpp "$root"/gpu/shader/v2/*/*.cpp "$root"/gpu/shader/v2_compat/shim/*.cpp "$sirit"/src/*.cpp
     "$sirit"/src/instructions/*.cpp)
 case ${1:-test} in
 test)
@@ -47,7 +47,12 @@ for source in "${sources[@]}"; do
     if (( ${#pids[@]} >= jobs )); then wait "${pids[0]}"; pids=("${pids[@]:1}"); fi
 done
 for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid"; done
-clang++ "${objects[@]}" -L"$prefix/lib" -lSPIRV-Tools-shared -lfmt -lz -o "$program"
+weak=()
+if [[ $(uname) == Darwin ]]; then
+    # inject.cpp's weak references to the runtime's mod list: null here, as on ELF.
+    for name in count root enabled usable locked folder; do weak+=("-Wl,-U,_runtime_mods_$name"); done
+fi
+clang++ "${objects[@]}" ${weak[@]+"${weak[@]}"} -L"$prefix/lib" -lSPIRV-Tools-shared -lfmt -lz -o "$program"
 if [[ $program == */spirv-check ]]; then
     "$program" "$@"
 else

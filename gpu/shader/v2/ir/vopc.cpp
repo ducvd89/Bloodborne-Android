@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: VOPC/VOP3 compares. The compare is a varying u1 per lane; Ballot
 // turns it into the uniform VCC/SGPR mask. V_CMPX additionally masks with EXEC and writes EXEC.
 #include <string_view>
@@ -92,7 +92,7 @@ IntCond ParseIntegerCondition(std::string_view name) {
 
 } // namespace
 
-void Emitter::TranslateVopc(const GcnV2::Inst& inst) {
+void Emitter::TranslateVopc(const GcnV2::Inst& inst, bool demote, u32* branch_cond_out) {
     const std::string_view name{inst.name};
     const bool cmpx = IsCmpx(name);
     u32 condition;
@@ -133,15 +133,24 @@ void Emitter::TranslateVopc(const GcnV2::Inst& inst) {
         return;
     }
 
-    u32 mask;
+    if (branch_cond_out != nullptr) {
+        *branch_cond_out = condition;
+        return;
+    }
+
+    if (demote) {
+        program.AddVoid(*block, Op::Demote, {condition}, 0, 0, current_pc);
+        return;
+    }
+
+    // A compare writes zero for the lanes EXEC leaves out: a loop or branch mask built from the
+    // result (S_AND/S_OR with EXEC, S_CBRANCH_VCCZ) must not see the inactive lanes' compare.
+    const u32 exec = Exec();
+    const u32 active = Emit(Op::LaneMask, Type::U1, false, {exec});
+    const u32 masked = Emit(Op::And, Type::U1, false, {condition, active});
+    const u32 mask = Emit(Op::Ballot, Type::B64, true, {masked});
     if (cmpx) {
-        const u32 exec = Exec();
-        const u32 active = Emit(Op::LaneMask, Type::U1, false, {exec});
-        const u32 masked = Emit(Op::And, Type::U1, false, {condition, active});
-        mask = Emit(Op::Ballot, Type::B64, true, {masked});
         SetExec(Emit(Op::And, Type::B64, true, {exec, mask}));
-    } else {
-        mask = Emit(Op::Ballot, Type::B64, true, {condition});
     }
     const GcnV2::InstOperand* dest = CompareDestination(inst);
     if (dest == nullptr) {
@@ -149,6 +158,20 @@ void Emitter::TranslateVopc(const GcnV2::Inst& inst) {
         return;
     }
     WriteDstOperand(*dest, mask);
+}
+
+void Emitter::TranslateDemote(const GcnV2::Inst& inst) {
+    const std::string_view name{inst.name};
+    if (IsCmpx(name)) {
+        TranslateVopc(inst, true);
+        return;
+    }
+    const u32 mask = ReadSrc(inst, 1, Type::B64);
+    u32 keep = Emit(Op::LaneMask, Type::U1, false, {mask});
+    if (name == "S_ANDN2_B64") {
+        keep = Emit(Op::Not, Type::U1, false, {keep});
+    }
+    program.AddVoid(*block, Op::Demote, {keep}, 0, 0, current_pc);
 }
 
 } // namespace GcnV2::Ir

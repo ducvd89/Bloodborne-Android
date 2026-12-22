@@ -1,9 +1,10 @@
 # Shader translator v2 (GCN -> SPIR-V), upstream bbport's own: v2/ and abi_v2/ are copies of
-# upstream (commit 25759ba), to be updated by copying again. v2_compat/ maps the names and headers
+# upstream (origin/testing, 0.8-pre1), to be updated by copying again. v2_compat/ maps the names and headers
 # they expect onto this tree's (AmdGpu types, recompiler headers).
-file(GLOB_RECURSE SHADER_V2_SOURCES CONFIGURE_DEPENDS v2/*.cpp)
+file(GLOB_RECURSE SHADER_V2_SOURCES CONFIGURE_DEPENDS v2/*.cpp v2_compat/*.cpp)
 add_library(bbshaderv2 STATIC ${SHADER_V2_SOURCES})
-target_include_directories(bbshaderv2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/v2_compat)
+# v2_compat first: its games/ and shim/ headers stand in for upstream's.
+target_include_directories(bbshaderv2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/v2_compat ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_include_directories(bbshaderv2 PRIVATE ../shim ../shadps4)
 target_compile_definitions(bbshaderv2 PRIVATE NDEBUG)
 # As bbgpu, which it is linked into.

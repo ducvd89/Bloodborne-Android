@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: the resource plan. It is built once per program, before the
 // draw, from the typed memory nodes: every V#/T#/S# use is traced to a stable reference (user
 // data root, byte offset, dwords) and deduplicated into a permanent slot list. Uses whose
@@ -79,12 +79,15 @@ struct DwordSource {
     u32 benign_ops = 0; ///< of `modified`, the recognized S# dword 0 edits (SamplerEdit bits)
     u64 patch = 0;    ///< hash of those operations (different masks are different resources)
     bool table = false; ///< root is a constant-table pointer (binding 16384 + root)
+    bool nested_table = false; ///< 2nd-level SRT: *(*(ud[root] + ptr_offset) + offset)
+    u32 ptr_offset = 0;        ///< byte offset in SRT1 of the 64-bit SRT2 pointer
 
     [[nodiscard]] bool operator==(const DwordSource& other) const noexcept {
         return kind == other.kind && root == other.root && offset == other.offset &&
                value == other.value && modified == other.modified &&
                benign_ops == other.benign_ops && patch == other.patch &&
-               table == other.table;
+               table == other.table && nested_table == other.nested_table &&
+               ptr_offset == other.ptr_offset;
     }
 };
 
@@ -102,6 +105,9 @@ struct BufferFormat {
     Gcn::NumberConversion num_conversion = Gcn::NumberConversion::None;
     u16 raw_dfmt = 0; ///< the descriptor/instruction bits, for refusal messages
     u16 raw_nfmt = 0;
+    /// The format is defined: the draw's V# named one, including the zero format (data_format
+    /// FormatInvalid, where typed reads are zero and typed stores are dropped). A typed
+    /// instruction with dfmt 0 names no format and is refused before this (FormatOfInstruction).
     bool valid = false;
 
     [[nodiscard]] bool operator==(const BufferFormat& other) const noexcept {

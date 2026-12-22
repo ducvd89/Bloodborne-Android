@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: unknown ALU opcodes are counted by name and still define
 // their destinations (or an Opaque node), so every program produces a complete SSA graph.
 

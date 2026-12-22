@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 4: MIMG. The T# is four scalar registers (eight with R128), the
 // S# four more; DMASK selects the returned or stored components and the mnemonic carries the
 // LOD/bias/derivative/offset/compare modifiers. Stores and atomics take their data from the
@@ -78,7 +78,11 @@ void Emitter::EmitImageMemory(const GcnV2::Inst& inst) {
         address_words += ((mods & (1u << u32(GcnV2::MimgModifier::Offset))) != 0 ? 1u : 0u) +
                          ((mods & (1u << u32(GcnV2::MimgModifier::LodBias))) != 0 ? 1u : 0u) +
                          ((mods & (1u << u32(GcnV2::MimgModifier::Pcf))) != 0 ? 1u : 0u) +
-                         ((mods & (1u << u32(GcnV2::MimgModifier::Derivative))) != 0 ? 6u : 0u);
+                         ((mods & (1u << u32(GcnV2::MimgModifier::Derivative))) != 0 ? 6u : 0u) +
+                         ((mods & (1u << u32(GcnV2::MimgModifier::CoarseDerivative))) != 0 ? 6u : 0u) +
+                         // The clamp word follows the coordinates (ImageModifierWords excludes
+                         // it from the prefix). The module consumes it without a MinLod operand.
+                         ((mods & (1u << u32(GcnV2::MimgModifier::LodClamp))) != 0 ? 1u : 0u);
     } else if (info.kind == MemKind::ImageQuery &&
                name.starts_with("IMAGE_GET_RESINFO")) {
         address_words = 1;
@@ -102,6 +106,13 @@ void Emitter::EmitImageMemory(const GcnV2::Inst& inst) {
     }
 
     const u32 vdata = inst.dst[0].code;
+    if ((info.kind == MemKind::ImageStore || info.kind == MemKind::ImageAtomic) &&
+        block != nullptr && block->divergent) {
+        // Lane regions may lower to selects (paired compute waves, for example). Memory
+        // side effects still need their own EXEC operand, just like buffer stores/atomics.
+        info.exec_arg = u8(args.size());
+        args.push_back(Exec());
+    }
     if (info.kind == MemKind::ImageStore) {
         info.data_words = u8(std::popcount(mimg.dmask));
         info.words = 0;

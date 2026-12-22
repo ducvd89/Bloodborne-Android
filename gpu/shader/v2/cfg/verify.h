@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: coverage check of the structured tree. Every reachable block has to
 // appear exactly once (an explicit duplicate would be a correctness bug, not a valid plan).
 #pragma once

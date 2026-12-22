@@ -168,13 +168,6 @@ bool BuildFragmentStageInfo(const Shader::Info& info, const Shader::RuntimeInfo&
         reason = "fs_stage";
         return false;
     }
-    if (profile.needs_manual_interpolation) {
-        // The old fragment module interpolates from the per-vertex attributes by hand (the host
-        // has fragment-shader barycentrics but no AMD barycentrics); the v2 module asks the host
-        // for the AMD builtins, so the pair would read different values.
-        reason = "fs_manual_interp";
-        return false;
-    }
     const auto& fs = runtime.hw.fs;
     if (fs.addr_flags.pos_fixed_pt_ena) {
         // The old prologue writes nothing for the fixed-point position slot either: a program
@@ -218,8 +211,17 @@ bool BuildFragmentStageInfo(const Shader::Info& info, const Shader::RuntimeInfo&
         out.inputs[i].default_value = input.default_value;
         out.inputs[i].is_default = input.IsDefault();
         out.inputs[i].is_flat = input.is_flat;
+        out.inputs[i].is_passthrough = input.IsPassthrough();
     }
-    out.supports_amd = profile.supports_amd_shader_explicit_vertex_parameter;
+    // What the old module does on this host (spirv_emit_context.cpp).
+    out.barycentrics = profile.supports_amd_shader_explicit_vertex_parameter
+                           ? GcnV2::Spirv::BarycentricMode::Amd
+                       : profile.supports_fragment_shader_barycentric
+                           ? GcnV2::Spirv::BarycentricMode::Khr
+                           : GcnV2::Spirv::BarycentricMode::None;
+    out.manual_interpolation = profile.needs_manual_interpolation;
+    out.dual_source_blending = fs.dual_source_blending;
+    out.clip_distance_emulation = fs.clip_distance_emulation;
     reason.clear();
     return true;
 }
@@ -250,12 +252,16 @@ u64 FragmentStageHash(const GcnV2::Spirv::FragmentStageInfo& info) {
     hash = combine(hash, info.en_ancillary);
     hash = combine(hash, info.en_sample_coverage);
     hash = combine(hash, info.front_face_all_bits);
-    hash = combine(hash, info.supports_amd);
+    hash = HashCombine(hash, u64(info.barycentrics));
+    hash = combine(hash, info.manual_interpolation);
+    hash = combine(hash, info.dual_source_blending);
+    hash = combine(hash, info.clip_distance_emulation);
     hash = HashCombine(hash, u64(info.num_samples) | (u64(info.num_inputs) << 32));
     for (const auto& input : info.inputs) {
         hash = HashCombine(hash, u64(input.location) | (u64(input.default_value) << 8) |
                                      (u64(input.is_default) << 16) |
-                                     (u64(input.is_flat) << 17));
+                                     (u64(input.is_flat) << 17) |
+                                     (u64(input.is_passthrough) << 18));
     }
     return hash;
 }

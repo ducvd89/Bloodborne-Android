@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader/v2/ir/interp.h"
 
 #include <algorithm>
@@ -263,8 +263,9 @@ bool Interpreter::RunBlock(u32 ir_block, MachineState& state, std::string* error
             continue;
         }
         LaneValue result;
+        const auto args = program.Args(inst);
         const auto arg = [&](u32 index) {
-            return index < inst.args.size() ? inst.args[index] : NoValue;
+            return index < args.size() ? args[index] : NoValue;
         };
         const auto get = [&](u32 index, u32 lane) -> u64 {
             return arg(index) == NoValue ? 0 : values[arg(index)].lanes[lane];
@@ -273,12 +274,15 @@ bool Interpreter::RunBlock(u32 ir_block, MachineState& state, std::string* error
             return get(index, lane) & (bits == 64 ? ~u64{0} : ((u64{1} << bits) - 1));
         };
         const Type type = inst.type;
-        const Type from_type = inst.args.empty() ? Type::B32 : program.values[arg(0)].type;
+        const Type from_type = args.empty() ? Type::B32 : program.values[arg(0)].type;
 
         switch (inst.op) {
         case Op::Undef:
         case Op::Opaque:
         case Op::Nop:
+        case Op::LaneRegionBegin: // the interpreter runs every lane; the merges select
+        case Op::LaneRegionEnd:
+        case Op::Demote:
             result.lanes.fill(0);
             break;
         case Op::Const:
@@ -719,7 +723,7 @@ bool Interpreter::RunBlock(u32 ir_block, MachineState& state, std::string* error
             const u32 bits = BitWidth(type) == 64 ? 64 : 32;
             for (u32 lane = 0; lane < WaveLanes; ++lane) {
                 const u64 a = get_bits(0, lane, bits);
-                const u64 b = inst.args.size() > 1 ? get_bits(1, lane, bits) : 0;
+                const u64 b = args.size() > 1 ? get_bits(1, lane, bits) : 0;
                 u64 v = 0;
                 switch (inst.op) {
                 case Op::And:

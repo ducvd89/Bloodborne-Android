@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: natural loops (dominance back edges) and irreducible SCCs. A loop is
 // simple when every edge leaving it goes to the same merge block; the structurer needs that for
 // a single SPIR-V loop merge. Anything else takes the explicit state-machine fallback.

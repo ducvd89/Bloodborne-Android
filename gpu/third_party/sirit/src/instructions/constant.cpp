@@ -32,6 +32,22 @@ Id Module::SpecConstant(Id result_type, const Literal& literal) {
     return *declarations << OpId{spv::Op::OpSpecConstant, result_type} << literal << EndOp{};
 }
 
+Id Module::SpecConstantTrue(Id result_type) {
+    declarations->Reserve(3);
+    return *declarations << OpId{spv::Op::OpSpecConstantTrue, result_type} << EndOp{};
+}
+
+Id Module::SpecConstantFalse(Id result_type) {
+    declarations->Reserve(3);
+    return *declarations << OpId{spv::Op::OpSpecConstantFalse, result_type} << EndOp{};
+}
+
+Id Module::SpecConstantComposite(Id result_type, std::span<const Id> constituents) {
+    declarations->Reserve(3 + constituents.size());
+    return *declarations << OpId{spv::Op::OpSpecConstantComposite, result_type} << constituents
+                         << EndOp{};
+}
+
 Id Module::ConstantComposite(Id result_type, std::span<const Id> constituents) {
     declarations->Reserve(3 + constituents.size());
     return *declarations << OpId{spv::Op::OpConstantComposite, result_type} << constituents

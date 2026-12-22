@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: VOP1/VOP2/VOP3 arithmetic. A value computed from VGPR sources
 // is varying even when every source is an SGPR; a value copied from a uniform SGPR stays
 // uniform even in a VGPR. Wave-wide results (VCC/EXEC masks) are uniform. Floating results pass
@@ -28,6 +28,20 @@ void Emitter::TranslateVector(const GcnV2::Inst& inst) {
     }
 
     const auto src32 = [&](u32 i) { return ReadSrc(inst, i, Type::B32); };
+    // The natural type of a 32-bit source: a VGPR that last held a float stays F32, so a
+    // bit-preserving instruction (MOV, CNDMASK) can keep it and the next float consumer needs
+    // no bitcast. SDWA and the abs/neg modifiers are bit operations, so those read B32.
+    const auto natural32 = [&](u32 i) -> u32 {
+        if (i >= inst.src_count || inst.src[i].field == GcnV2::OperandField::Undefined) {
+            return src32(i);
+        }
+        const GcnV2::InstOperand& operand = inst.src[i];
+        if (operand.sdwa_sel != GcnV2::SdwaSelector::Invalid ||
+            operand.input_modifier.abs || operand.input_modifier.neg) {
+            return src32(i);
+        }
+        return ReadRaw(operand, 32);
+    };
     const auto srcf32 = [&](u32 i) { return ReadSrc(inst, i, Type::F32); };
     const auto src64 = [&](u32 i) { return ReadSrc(inst, i, Type::B64); };
     const auto srcf64 = [&](u32 i) { return ReadSrc(inst, i, Type::F64); };
@@ -37,7 +51,10 @@ void Emitter::TranslateVector(const GcnV2::Inst& inst) {
     const auto write_raw = [&](u32 value) { WriteDst(inst, value); };
     const auto write_carry = [&](u32 condition) {
         if (inst.dst[1].field != GcnV2::OperandField::Undefined) {
-            const u32 mask = Emit(Op::Ballot, Type::B64, true, {condition});
+            // Like a compare, the carry-out mask holds zero for the lanes EXEC leaves out.
+            const u32 active = Emit(Op::LaneMask, Type::U1, false, {Exec()});
+            const u32 masked = Emit(Op::And, Type::U1, false, {condition, active});
+            const u32 mask = Emit(Op::Ballot, Type::B64, true, {masked});
             WriteDstOperand(inst.dst[1], mask);
         }
     };
@@ -373,7 +390,9 @@ void Emitter::TranslateVector(const GcnV2::Inst& inst) {
     // Lane and wave operations -------------------------------------------------------------
     if (name == "V_READFIRSTLANE_B32") {
         const u32 value = ReadSrc(inst, 0, Type::B32);
-        write_raw(Emit(Op::ReadFirstLane, Type::B32, true, {value}));
+        // The lane is the lowest one EXEC holds (lane 0 when none): the module needs EXEC, the
+        // invocations it runs stay active however the wave masked them.
+        write_raw(Emit(Op::ReadFirstLane, Type::B32, true, {value, Exec()}));
         return;
     }
     if (name == "V_READLANE_B32") {
@@ -396,8 +415,17 @@ void Emitter::TranslateVector(const GcnV2::Inst& inst) {
         } else {
             mask = ValueOfVar(VariableId(VarKind::Vcc, 0));
         }
-        write_raw(Emit(Op::LaneSelect, Type::B32, false,
-                       {mask, src32(1), src32(0)}));
+        u32 on_true = natural32(1);
+        u32 on_false = natural32(0);
+        Type result_type = Type::B32;
+        if (program.Value(on_true).type == program.Value(on_false).type &&
+            BitWidth(program.Value(on_true).type) == 32) {
+            result_type = program.Value(on_true).type;
+        } else {
+            on_true = EnsureType(on_true, Type::B32);
+            on_false = EnsureType(on_false, Type::B32);
+        }
+        write_raw(Emit(Op::LaneSelect, result_type, false, {mask, on_true, on_false}));
         return;
     }
     if (name == "V_MBCNT_LO_U32_B32" || name == "V_MBCNT_HI_U32_B32") {
@@ -415,7 +443,7 @@ void Emitter::TranslateVector(const GcnV2::Inst& inst) {
 
     // Conversions and packing --------------------------------------------------------------
     if (name == "V_MOV_B32") {
-        write_raw(src32(0));
+        write_raw(natural32(0));
         return;
     }
     if (name == "V_CVT_F32_I32" || name == "V_CVT_F32_U32" ||

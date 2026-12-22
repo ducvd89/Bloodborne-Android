@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: the internal SSA renamer/ALU translator. One instance walks the
 // dominator tree of one program, keeps a per-variable value stack, and turns each GCN ALU
 // instruction into typed IR nodes. Translation units are split by instruction group.
@@ -17,13 +17,19 @@
 #include "shader/v2/decode/isa.h"
 #include "shader/v2/ir/program.h"
 
+namespace GcnV2::Cfg {
+struct ExecLiftInfo;
+}
+
 namespace GcnV2::Ir {
 
 class Emitter {
 public:
     Emitter(std::span<const GcnV2::Inst> insts, const Cfg::Program& cfg,
-            const Cfg::Dominators& dominators, Program& program)
-        : insts{insts}, cfg{cfg}, dominators{dominators}, program{program} {
+            const Cfg::Dominators& dominators, Program& program,
+            const Cfg::ExecLiftInfo* exec_lifts = nullptr)
+        : insts{insts}, cfg{cfg}, dominators{dominators}, program{program},
+          exec_lifts{exec_lifts} {
         entry_values.fill(NoValue);
     }
 
@@ -45,7 +51,7 @@ public:
     [[nodiscard]] u32 ExtendValue(u32 value, Type want, bool sign);
 
     // --- node creation ------------------------------------------------------------------
-    u32 Emit(Op op, Type type, bool uniform, std::vector<u32> args, u32 imm = 0, u32 flags = 0,
+    u32 Emit(Op op, Type type, bool uniform, ArgList args, u32 imm = 0, u32 flags = 0,
              u32 pc = 0);
     u32 Const32(u32 bits, bool uniform = true);
     u32 Const64(u64 bits, bool uniform = true);
@@ -59,7 +65,9 @@ public:
     void TranslateInstruction(const GcnV2::Inst& inst);
     void TranslateScalar(const GcnV2::Inst& inst);
     void TranslateVector(const GcnV2::Inst& inst);
-    void TranslateVopc(const GcnV2::Inst& inst);
+    void TranslateVopc(const GcnV2::Inst& inst, bool demote = false,
+                       u32* branch_cond_out = nullptr);
+    void TranslateDemote(const GcnV2::Inst& inst);
 
     // --- typed memory, export and interpolation (gpu/shader/v2/mem/) -------------------
     void EmitMemory(const GcnV2::Inst& inst);
@@ -70,13 +78,13 @@ public:
     void EmitExportInst(const GcnV2::Inst& inst);
     void EmitInterpInst(const GcnV2::Inst& inst);
     /// Appends a typed node with its payload and returns the result value.
-    u32 AddMemory(const GcnV2::Inst& inst, MemInfo info, std::vector<u32> args, Type type,
+    u32 AddMemory(const GcnV2::Inst& inst, MemInfo info, ArgList args, Type type,
                   bool uniform);
     /// Appends a typed node without a result (stores, exports, cache operations).
-    void AddMemoryVoid(const GcnV2::Inst& inst, MemInfo info, std::vector<u32> args);
+    void AddMemoryVoid(const GcnV2::Inst& inst, MemInfo info, ArgList args);
     /// Defines `words` consecutive destination registers, one node per word.
     void DefineMemoryWords(const GcnV2::Inst& inst, const GcnV2::InstOperand& dst, MemInfo info,
-                           const std::vector<u32>& args, u32 words);
+                           ArgList args, u32 words);
 
     /// Unknown or deliberately unsupported ALU instruction: one opaque node per destination.
     void EmitFallback(const GcnV2::Inst& inst, const char* reason);
@@ -109,12 +117,24 @@ private:
     const Cfg::Program& cfg;
     const Cfg::Dominators& dominators;
     Program& program;
+    const Cfg::ExecLiftInfo* exec_lifts = nullptr;
     std::array<std::vector<u32>, VarCount> stacks;
     std::array<u32, VarCount> entry_values{};
     std::vector<std::vector<u32>> dom_children;
     std::vector<std::pair<u32, u32>> changes; ///< variable -> stack size before a push
     Block* block = nullptr;
     u32 block_index = 0;
+    /// BB_V2_DEFER_LANE_SELECT: in a divergent block with no EXEC write and no cross-lane read, a
+    /// VGPR write keeps the new value for every lane and one LaneSelect per written register
+    /// restores the inactive lanes at the end of the block (instead of one select per write).
+    bool defer_lane_select = false;
+    u32 deferred_exec = NoValue;
+    std::vector<std::pair<u32, u32>> deferred_vars; ///< (variable, its value at block entry)
+    [[nodiscard]] bool DeferLaneSelect(u32 var, u32 entry_value);
+    /// BB_V2_LANE_REGIONS: inside a lane region every variable write (also one that selects the
+    /// lanes itself, a memory result for one) joins deferred_vars, so the region's end merges
+    /// it: a value defined in the region does not dominate the code after it.
+    bool lane_region_open = false;
     u32 current_pc = 0;
 };
 

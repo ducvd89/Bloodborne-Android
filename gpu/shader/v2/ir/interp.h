@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2, step 3: a CPU interpreter of the SSA IR for ALU semantics tests. It
 // evaluates one basic block over 64 lanes, with per-lane VGPRs and uniform SGPR/VCC/EXEC/SCC/M0;
 // wave ops (Ballot, ReadLane, ReadFirstLane, WriteLane, Mbcnt) follow the GCN lane model.

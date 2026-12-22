@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 bbport contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bbport translator v2: the POS1..POS3 output map as the draw's PA_CL_VS_OUT_CNTL lays it out.
 // The v2 translator is not connected to the draw yet, so this is the same map MapOutputs
 // (render/pipeline_key.cpp) builds for the old frontend, without the Shader::Output spellings
