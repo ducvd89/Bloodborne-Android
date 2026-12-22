@@ -10951,18 +10951,116 @@ bool BbscMessagesEnabled() {
     return enabled;
 }
 
-// The string-offset table entry holding the text of (category, id), and the FMG it is relative
-// to; 0 when that category or id is not loaded.
-u64 FindBbscMessageSlot(u32 category, u32 id, u64* fmg_out) {
-    const u64 repo = ReadValue<u64>(image_base + MsgRepositoryPointerOffset, 0);
-    const u64 versions = ReadablePointer(repo, 0x10) ? ReadValue<u64>(repo, 0x08) : 0;
+// The game's message table has no index by id: the FMG lists groups of ids, and a lookup walks
+// them. Every two-second tick asks for all 210 texts, and re-reading every category's groups for
+// each text was the tick's cost (#420). The groups of a category are read once and kept in host
+// memory; the repository chain and the category's FMG header are still checked on every refresh, and a
+// language change (which reloads the repository) re-reads them. A slot is still checked as readable
+// before it is used. The cache is per thread: BBSC's notices may look a text up off the game thread.
+struct BbscMessageGroup {
+    s32 first_index;
+    u32 first_id;
+    u32 last_id;
+};
+
+struct BbscMessageCategoryCache {
+    bool used = false;
+    bool valid = false;
+    u32 category = 0;
+    u64 fmg = 0;
+    s32 groups = 0;
+    u64 table = 0;
+    std::vector<BbscMessageGroup> group_list;
+};
+
+struct BbscMessagesCache {
+    bool chain_ok = false;
+    u64 repository = 0;
+    u64 versions = 0;
+    u64 categories = 0;
+    std::array<BbscMessageCategoryCache, 16> category{};
+    size_t next = 0;
+};
+
+BbscMessagesCache& GetBbscMessagesCache() {
+    static thread_local BbscMessagesCache cache;
+    return cache;
+}
+
+// Reads the repository chain; false when the game has not loaded it (yet). A changed chain (the
+// language was switched) drops every cached FMG.
+bool ReadBbscMessageRepository(BbscMessagesCache& cache) {
+    const u64 repository = ReadValue<u64>(image_base + MsgRepositoryPointerOffset, 0);
+    const u64 versions = ReadablePointer(repository, 0x10) ? ReadValue<u64>(repository, 0x08) : 0;
     const u64 categories = ReadablePointer(versions, 0x08) ? ReadValue<u64>(versions, 0x00) : 0;
-    if (categories == 0 || !ReadablePointer(categories, (category + 1) * sizeof(u64))) {
-        return 0;
+    if (categories == 0) {
+        cache.chain_ok = false;
+        cache.repository = cache.versions = cache.categories = 0;
+        for (auto& entry : cache.category) {
+            entry.valid = false;
+        }
+        return false;
     }
-    const u64 fmg = ReadValue<u64>(categories, category * sizeof(u64));
+    if (repository == cache.repository && versions == cache.versions &&
+        categories == cache.categories) {
+        cache.chain_ok = true;
+        return true;
+    }
+    cache.chain_ok = true;
+    cache.repository = repository;
+    cache.versions = versions;
+    cache.categories = categories;
+    for (auto& entry : cache.category) {
+        entry.valid = false;
+    }
+    return true;
+}
+
+BbscMessageCategoryCache& BbscMessageCategoryFor(BbscMessagesCache& cache, u32 category) {
+    for (auto& entry : cache.category) {
+        if (entry.used && entry.category == category) {
+            return entry;
+        }
+    }
+    for (auto& entry : cache.category) {
+        if (!entry.used) {
+            entry = {};
+            entry.used = true;
+            entry.category = category;
+            return entry;
+        }
+    }
+    auto& entry = cache.category[cache.next++ % cache.category.size()];
+    entry = {};
+    entry.used = true;
+    entry.category = category;
+    return entry;
+}
+
+// Makes one category's cached group list match the game's FMG; false when it is not loaded.
+bool RefreshBbscMessageCategory(BbscMessageCategoryCache& entry, u64 categories) {
+    if (!ReadablePointer(categories, (static_cast<u64>(entry.category) + 1) * sizeof(u64))) {
+        entry.valid = false;
+        return false;
+    }
+    const u64 fmg = ReadValue<u64>(categories, static_cast<u64>(entry.category) * sizeof(u64));
+    if (entry.valid && entry.fmg == fmg) {
+        const s32 groups = ReadValue<s32>(fmg, 0x0C);
+        u64 table = ReadValue<u64>(fmg, 0x18);
+        if (table < 0x1000'0000) {
+            table += fmg;
+        }
+        if (groups == entry.groups && table == entry.table) {
+            return true;
+        }
+    }
+    entry.valid = false;
+    entry.fmg = fmg;
+    entry.groups = 0;
+    entry.table = 0;
+    entry.group_list.clear();
     if (!ReadablePointer(fmg, 0x30)) {
-        return 0;
+        return false;
     }
     const s32 groups = ReadValue<s32>(fmg, 0x0C);
     u64 table = ReadValue<u64>(fmg, 0x18);
@@ -10971,24 +11069,86 @@ u64 FindBbscMessageSlot(u32 category, u32 id, u64* fmg_out) {
     }
     if (groups <= 0 || groups > 100'000 ||
         !ReadablePointer(fmg + 0x28, static_cast<size_t>(groups) * 0x10)) {
-        return 0;
+        return false;
     }
+    entry.group_list.reserve(static_cast<size_t>(groups));
     for (s32 g = 0; g < groups; ++g) {
         const u64 group = fmg + 0x28 + static_cast<u64>(g) * 0x10;
-        const s32 first_index = ReadValue<s32>(group, 0x00);
-        const u32 first_id = ReadValue<u32>(group, 0x04);
-        const u32 last_id = ReadValue<u32>(group, 0x08);
-        if (id < first_id || id > last_id) {
+        entry.group_list.push_back({ReadValue<s32>(group, 0x00), ReadValue<u32>(group, 0x04),
+                                    ReadValue<u32>(group, 0x08)});
+    }
+    entry.fmg = fmg;
+    entry.groups = groups;
+    entry.table = table;
+    entry.valid = true;
+    return true;
+}
+
+// Re-reads the repository chain and every category looked up before, once per message tick. Text
+// lookup then costs no guest reads besides the slot itself.
+bool RefreshBbscMessageTables() {
+    BbscMessagesCache& cache = GetBbscMessagesCache();
+    if (!ReadBbscMessageRepository(cache)) {
+        return false;
+    }
+    for (auto& entry : cache.category) {
+        if (entry.used) {
+            RefreshBbscMessageCategory(entry, cache.categories);
+        }
+    }
+    return true;
+}
+
+u64 FindBbscMessageSlotInCategory(const BbscMessageCategoryCache& entry, u32 id, u64* fmg_out) {
+    for (const BbscMessageGroup& group : entry.group_list) {
+        if (id < group.first_id || id > group.last_id) {
             continue;
         }
-        const u64 slot = table + static_cast<u64>(first_index + (id - first_id)) * 8;
+        const u64 slot =
+            entry.table + static_cast<u64>(group.first_index + (id - group.first_id)) * 8;
         if (!ReadablePointer(slot, 8)) {
             return 0;
         }
-        *fmg_out = fmg;
+        *fmg_out = entry.fmg;
         return slot;
     }
     return 0;
+}
+
+// The cached lookup the message tick uses; the tables must have been refreshed this tick.
+u64 FindBbscMessageSlotCached(u32 category, u32 id, u64* fmg_out) {
+    BbscMessagesCache& cache = GetBbscMessagesCache();
+    if (!cache.chain_ok) {
+        return 0;
+    }
+    for (auto& entry : cache.category) {
+        if (entry.used && entry.category == category) {
+            return entry.valid ? FindBbscMessageSlotInCategory(entry, id, fmg_out) : 0;
+        }
+    }
+    // Not looked up since the last repository change: resolve just this category.
+    if (!ReadBbscMessageRepository(cache)) {
+        return 0;
+    }
+    BbscMessageCategoryCache& entry = BbscMessageCategoryFor(cache, category);
+    if (!RefreshBbscMessageCategory(entry, cache.categories)) {
+        return 0;
+    }
+    return FindBbscMessageSlotInCategory(entry, id, fmg_out);
+}
+
+// The string-offset table entry holding the text of (category, id), and the FMG it is relative
+// to; 0 when that category or id is not loaded.
+u64 FindBbscMessageSlot(u32 category, u32 id, u64* fmg_out) {
+    BbscMessagesCache& cache = GetBbscMessagesCache();
+    if (!ReadBbscMessageRepository(cache)) {
+        return 0;
+    }
+    BbscMessageCategoryCache& entry = BbscMessageCategoryFor(cache, category);
+    if (!RefreshBbscMessageCategory(entry, cache.categories)) {
+        return 0;
+    }
+    return FindBbscMessageSlotInCategory(entry, id, fmg_out);
 }
 
 void TickBbscMessages() {
@@ -11001,20 +11161,22 @@ void TickBbscMessages() {
     last_ms = now;
     size_t changed = 0;
     size_t in_place = 0;
-    for (const auto& message : BbscMessages) {
-        if (message.category == 30 && (message.id == 105199 || message.id == 105299)) {
-            continue; // the boss battle line, see TickBbscBossLine
-        }
-        u64 fmg = 0;
-        const u64 slot = FindBbscMessageSlot(message.category, message.id, &fmg);
-        if (slot == 0) {
-            continue;
-        }
-        const u64 wanted = reinterpret_cast<u64>(message.text) - fmg;
-        if (ReadValue<u64>(slot, 0) == wanted) {
-            ++in_place;
-        } else if (WriteValue<u64>(slot, 0, wanted)) {
-            ++changed;
+    if (RefreshBbscMessageTables()) {
+        for (const auto& message : BbscMessages) {
+            if (message.category == 30 && (message.id == 105199 || message.id == 105299)) {
+                continue; // the boss battle line, see TickBbscBossLine
+            }
+            u64 fmg = 0;
+            const u64 slot = FindBbscMessageSlotCached(message.category, message.id, &fmg);
+            if (slot == 0) {
+                continue;
+            }
+            const u64 wanted = reinterpret_cast<u64>(message.text) - fmg;
+            if (ReadValue<u64>(slot, 0) == wanted) {
+                ++in_place;
+            } else if (WriteValue<u64>(slot, 0, wanted)) {
+                ++changed;
+            }
         }
     }
     if (changed != 0 || (in_place != logged && in_place == std::size(BbscMessages))) {
