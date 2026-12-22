@@ -8,6 +8,12 @@
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <set>
+#include <utility>
+
 #include <magic_enum/magic_enum.hpp>
 
 namespace VideoCore {
@@ -131,6 +137,24 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
             .layerCount = info.range.extent.layers,
         },
     };
+    // bbport: BB_VIEW_FORMATS=1 names each pair of image and view format once: what a driver that
+    // compresses or tiles mutable images has to reinterpret (Turnip V41).
+    static const bool name_formats = [] {
+        const char* env = std::getenv("BB_VIEW_FORMATS");
+        return env && *env == '1';
+    }();
+    if (name_formats && image_view_ci.format != image.info.pixel_format) {
+        static std::mutex mutex;
+        static std::set<std::pair<vk::Format, vk::Format>> named;
+        std::scoped_lock lock{mutex};
+        if (named.emplace(image.info.pixel_format, image_view_ci.format).second) {
+            std::printf("View format: %s image viewed as %s%s, %ux%u\n",
+                        vk::to_string(image.info.pixel_format).c_str(),
+                        vk::to_string(image_view_ci.format).c_str(),
+                        info.is_storage ? " (storage)" : "", image.info.size.width,
+                        image.info.size.height);
+        }
+    }
     if (!IsViewTypeCompatible(info.type, image.info.type)) {
         LOG_ERROR(Render_Vulkan, "image view type {} is incompatible with image type {}",
                   magic_enum::enum_name(info.type), magic_enum::enum_name(image.info.type));
