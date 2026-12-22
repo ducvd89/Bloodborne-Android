@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Bloodframe, this port's frame generation engine for the Bionic game process (Lossless Scaling LSFG 3.1, and
-# from 2.0 the experimental MAKO-FG backend):
+# Bloodframe, this port's frame generation engine for the Bionic game process (Lossless Scaling LSFG 3.1, from
+# 2.0 the experimental MAKO-FG backend, and the experimental LSFG 4.0 one):
 # libbloodframe.so. It lives in its own repository, https://github.com/ducvd89/bloodframe (MIT; it carries
 # the history of GameNative's MIT lsfg-vk Android fork it is based on, lsfg-vk 1.0 by PancakeTAS), and is
 # built here at a pinned commit with that repository's build-android.sh. Not a Vulkan layer: a single shared
@@ -17,7 +17,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 . tools/android/host.sh
 BLOODFRAME_REPO=https://github.com/ducvd89/bloodframe.git
-BLOODFRAME_COMMIT=f4ac713aef58d9403a136e179b3b0d163d85eb66
+BLOODFRAME_COMMIT=08318e1acf88821b2f0d7b98ffb34223b5f7b465
 root=$PWD/.local-deps/android
 src=$root/src/bloodframe
 ndk=${BB_NDK:-$root/sdk/ndk/29.0.14206865}
@@ -33,8 +33,10 @@ if [[ ! -d $src/.git ]]; then
     git clone -q "$BLOODFRAME_REPO" "$src" ||
         { echo "Cannot clone $BLOODFRAME_REPO (network?)" >&2; exit 1; }
 fi
+# The pinned commit need not be on main (LSFG 4.0 is on the test branch): ask for it by its hash, else for every branch.
 git -C "$src" cat-file -e "$BLOODFRAME_COMMIT^{commit}" 2>/dev/null ||
-    git -C "$src" fetch -q origin main
+    git -C "$src" fetch -q origin "$BLOODFRAME_COMMIT" 2>/dev/null ||
+    git -C "$src" fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
 # dxbc was a submodule before Bloodframe 50d1e31 vendored it (its upstream repository was deleted): a tree that
 # still has the submodule checked out blocks the checkout, and the commit brings the same files back.
 if [[ -e $src/thirdparty/dxbc/.git ]]; then
