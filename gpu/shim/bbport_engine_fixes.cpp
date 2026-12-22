@@ -189,6 +189,6 @@ void PatchImage(unsigned char* image, std::uint64_t size) {
     const char* online = Install("BB_FIX_ONLINE_EVENT", OnlineEventCase, OnlineEventCaseCode.data(), OnlineEventCaseCode.size(), OnlineEventSlot,
                                  online_no_slot, {image_base + OnlineEventUnknown});
     std::printf("Engine fixes: high frame rate play time %s, hit collector cap %s, save character id guard %s, online event guard %s%s\n", play,
-                hits, chara, online, no_slot ? " (the libbbaot.so predates these hook sites: rebuild it with a newer Rebuild Tool)" : "");
+                hits, chara, online, no_slot ? " (the libbbaot.so predates these hook sites: rebuild the native code)" : "");
 }
 } // namespace BbEngineFixes

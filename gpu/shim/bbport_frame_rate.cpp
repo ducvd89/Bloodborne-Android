@@ -560,7 +560,7 @@ bool HookClothStiffness(const char*& why) {
         return false;
     }
     if (!BbHookSites::Available(image_base + site)) {
-        why = "per frame (the libbbaot.so has no hook slot there: rebuild it with a newer Rebuild Tool)";
+        why = "per frame (the libbbaot.so has no hook slot there: rebuild the native code)";
         return false;
     }
     cloth_exponent = exponent;
@@ -631,7 +631,7 @@ std::uint32_t EffectStepSlot(void*, GuestRegsEx* r) {
 /// One of the three slots, when the code is the expected one and the library has it. Returns its state for the log.
 const char* HookSteady(u64 site, const u8* code, std::size_t length, GuestHookEx fn, std::initializer_list<u64> resume) {
     if (std::memcmp(reinterpret_cast<const void*>(image_base + site), code, length) != 0) return "inactive (not the expected code)";
-    if (!BbHookSites::Available(image_base + site)) return "inactive (no hook slot in libbbaot.so: rebuild it with a newer Rebuild Tool)";
+    if (!BbHookSites::Available(image_base + site)) return "inactive (no hook slot in libbbaot.so: rebuild the native code)";
     return BbHookSites::Slot(image_base + site, image_base, length, fn, nullptr, resume) ? "on" : "inactive (the hook slot was refused)";
 }
 
@@ -642,7 +642,7 @@ bool EnvOff(const char* name) {
 
 /// The steady timing's slots. `steady`: the library's catalog has the sites (otherwise the effects kept their redirect to dt).
 void HookSteadyTiming(bool steady) {
-    const char* cloth = "inactive (no hook slot in libbbaot.so: rebuild it with a newer Rebuild Tool)";
+    const char* cloth = "inactive (no hook slot in libbbaot.so: rebuild the native code)";
     const char* damping = cloth;
     const char* effects = cloth;
     if (EnvOff("BB_CLOTH_TIME")) {

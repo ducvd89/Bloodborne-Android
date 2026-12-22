@@ -526,7 +526,7 @@ bool InstallGxQueryGuard() {
     if (!BbHookSites::Available(image_base + GxQueryBeginSite) || !BbHookSites::Available(image_base + GxQueryEndSite) ||
         !BbHookSites::Available(image_base + GxQueryCreateExit)) {
         std::printf("Guest guards: GX occlusion query guard inactive: the libbbaot.so has no hook slots there "
-                    "(rebuild it with a newer Rebuild Tool)\n");
+                    "(rebuild the native code)\n");
         return false;
     }
     // The creation observer first: without it a query without a handle is only skipped.

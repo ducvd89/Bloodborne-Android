@@ -658,7 +658,7 @@ void PrepareImage() {
     if (bad * 4 > E.count) {
         std::fprintf(stderr, "AOT: %llu of %llu units differ from the image: this library was built from another build of the game\n",
                      (unsigned long long)bad, (unsigned long long)E.count);
-        Fatal("the unit library was built from another build of the game; native code cannot run (rebuild it with the Bloodborne Android Rebuild Tool from the game folder this app uses)", bad, E.count);
+        Fatal("the unit library was built from another build of the game; native code cannot run (rebuild it on this phone: Menu > Native CPU)", bad, E.count);
     }
     {
         std::lock_guard<std::mutex> guard(E.lock);
@@ -701,7 +701,7 @@ void Load(const char* path) {
         std::fprintf(stderr, "AOT: %s is not a bb-recomp unit library (missing bbr_* symbols; unit hashes need a newer tool)\n", path);
         return;
     }
-    if (*abi != BbrAbiVersion) { std::fprintf(stderr, "AOT: %s has ABI version %u, this runtime runs %u (build it again with the matching Rebuild Tool)\n", path, *abi, BbrAbiVersion); return; }
+    if (*abi != BbrAbiVersion) { std::fprintf(stderr, "AOT: %s has ABI version %u, this runtime runs %u (rebuild it: Menu > Native CPU)\n", path, *abi, BbrAbiVersion); return; }
     if (const char* elf = std::getenv("BB_AOT_ELF")) {  // optional: the whole-file check the tool's bbr_image_hash allows
         bool ok;
         const uint64_t h = FnvFile(elf, &ok);
@@ -806,7 +806,7 @@ BBR_EXPORT void bbr_trap(GuestState* s, uint64_t kind) {
     if (kind & TrapUnliftable)  // a function the tool could not lift
         NoteMiss(s, E.base + (kind & 0xFFFFFFFFull), Current(), MissKind::Patched);
     if (kind & TrapUnsupported)  // the tool starts such units dirty (bbr_dirty[i] = 1): only an old tool's .so gets here
-        Fatal("a unit contains an IR op the tool does not lower (IR op index, rip offset); rebuild the .so with a newer bb-recomp",
+        Fatal("a unit contains an IR op the tool does not lower (IR op index, rip offset); rebuild it: Menu > Native CPU",
               kind & ~TrapUnsupported, s->rip - E.base);
     Fatal("guest trap (signal | trap number << 8 | si_code << 16 | error << 32, rip offset)", kind, s->rip - E.base);
 }
@@ -903,7 +903,7 @@ void guest_cpu_init(void* (*map)(size_t size, int prot)) {
     E.low_map = map;
     const char* path = std::getenv("BB_AOT");
     if (!path || !*path || std::strcmp(path, "0") == 0)
-        Fatal("BB_AOT=<libbbaot.so> is required: this runtime runs the game as native code only (build the library on a PC with the Bloodborne Android Rebuild Tool)");
+        Fatal("BB_AOT=<libbbaot.so> is required: this runtime runs the game as native code only (build it: Menu > Native CPU)");
     if (const char* ml = std::getenv("BB_AOT_MISS_LOG")) E.miss_log = ml;
     bbnative::InitStubs(map);
     Load(path);
