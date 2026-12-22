@@ -63,6 +63,9 @@ public:
         return *device;
     }
 
+    /// bbport: the frame count, once a frame: VMA refreshes the driver's budget here.
+    void SetCurrentFrameIndex(u32 frame_index) const;
+
     /// Returns the VMA allocator handle
     VmaAllocator GetAllocator() const {
         return allocator;

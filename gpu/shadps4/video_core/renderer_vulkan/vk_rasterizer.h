@@ -689,6 +689,7 @@ private:
     bool pipeline_is_compute = false; ///< bbport: the bound pipeline of BindResources
     bool scene_debug_frame = false; ///< BB_SCENE_DEBUG: this frame's passes are printed
     u32 preupload_frame = ~0u; ///< bbport: frame of the last background pre-upload
+    u32 vma_frame = 0;         ///< bbport: frames counted for VMA's budget (OnSubmit)
     bool PendingWriteOverlaps(VAddr address, u64 size);
     /// bbport (BB_FAULT_DRAIN): before a write fault of the GPU command thread changes the caches
     /// for [addr, addr + size): waits for the draw recording thread only when a queued packet may
