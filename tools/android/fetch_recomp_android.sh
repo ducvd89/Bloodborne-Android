@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Rebuild Tool's Android package (the command line build of the tool, run on the phone by AotBuildService): libbbrecomp.so (an Android NDK
 # executable on the phone's bionic), bundle/, variants/, licenses/, VERSION, README-ANDROID.md. build_frontend.sh puts libbbrecomp.so in lib/arm64-v8a and the rest in assets/recomp.
-# Pinned: the tarball is checked against its sha256 on every run. Source: the tool's release (tag v1.3.0, bb-recomp-android-aarch64.tar.xz), or
+# Pinned: the tarball is checked against its sha256 on every run. The download is the v1.3.0 release (commit 6ebb33b) of the tool's former,
+# now archived repository (the source is maintained in tools/recomp; variants/ is taken from there, not from this package), or
 # BB_RECOMP_ANDROID_TARBALL=<file> (a local build of the tool: arm64/package-android.sh, out/dist/; the sha256 must be the pinned one, or
 # BB_RECOMP_ANDROID_SHA256=<sha256> for a test build of an unreleased tool).
 # Output: .local-deps/android/recomp/android/ (libbbrecomp.so, bundle/, variants/, licenses/, VERSION).

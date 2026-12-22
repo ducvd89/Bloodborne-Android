@@ -24,7 +24,7 @@ esac
 [[ ${BB_SKIP_BUILD:-0} == 1 ]] || arm64/build.sh "$bmode"
 [[ -x $exe ]] || { echo "no $exe (run arm64/build.sh $bmode)" >&2; exit 1; }
 LLVM_VER=${BB_LLVM_VERSION:-23.1.3}
-x86deps=${BB_X86_DEPS:-$root/../Bloodborne-android-rebuild-tool/.local-deps}   # as in build.sh
+x86deps=${BB_X86_DEPS:-$root/.local-deps}   # as in build.sh
 x86llvm=$x86deps/llvm/x/LLVM-$LLVM_VER-Linux-X64
 ndk=${BB_NDK:-$x86deps/android/ndk/android-ndk-r29}
 [[ -d $ndk ]] || ./fetch-ndk.sh
@@ -41,15 +41,8 @@ run "$nbin/bin/clang" --target=aarch64-linux-android30 -shared -nostdlib -Wl,-so
 cp "$nbin/sysroot/usr/lib/aarch64-linux-android/30/libm.so" "$out/bundle/libm.so"
 cp "$builtins" "$out/bundle/"
 cp variants/*.txt "$out/variants/"
-# CATALOG_HASH: the catalog hash (docs/COMPILER.md, "Catalog hash"; the same as bb-recomp --print-catalog-hash --variants <dir>), so the app can tell a library built from an older catalog
-python3 - "$out/variants" > "$out/variants/CATALOG_HASH" <<'PY'
-import sys, os
-d = sys.argv[1]; h = 0xcbf29ce484222325
-for n in sorted(f for f in os.listdir(d) if f.endswith(".txt")):
-    for b in (n.encode(), b"\0", open(os.path.join(d, n), "rb").read(), b"\0"):
-        for c in b: h = ((h ^ c) * 0x100000001b3) & 0xffffffffffffffff
-print("%016x" % h)
-PY
+# CATALOG_HASH: the catalog hash, so the app can tell a library built from an older catalog
+python3 -I variants/catalog_hash.py "$out/variants" > "$out/variants/CATALOG_HASH"
 # licenses of what is linked into the binary (as the desktop packages carry them)
 fex=$root/out/fex-src
 [[ -f $fex/LICENSE ]] || fex=$root/out/recomp-fex
@@ -58,7 +51,7 @@ cp "$x86deps/llvm/LICENSE.TXT" "$out/licenses/LLVM-Apache-2.0-with-LLVM-exceptio
 cp helpers/NOTICE "$out/licenses/x87-helpers-NOTICE.txt"
 cp LICENSE "$out/licenses/GPL-3.0.txt"; cp NOTICES "$out/licenses/NOTICES.txt"; cp ADDITIONAL_TERMS.md "$out/licenses/ADDITIONAL_TERMS.md"
 hash=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-dirty=; [[ -z $(git status --porcelain --untracked-files=no 2>/dev/null) ]] || dirty=-dirty
+dirty=; [[ -z $(git status --porcelain --untracked-files=no -- . 2>/dev/null) ]] || dirty=-dirty
 cat > "$out/VERSION" <<VER
 bb-recomp $VERSION
 git $hash$dirty

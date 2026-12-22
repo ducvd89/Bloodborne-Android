@@ -73,15 +73,18 @@ steam_libs=$PWD/.local-deps/android/steam-libs
 mapfile -t lib_jars < <(sed "s|^|$steam_libs/jars/|" "$steam_libs/jars.txt")
 mkdir -p "$out/lib/arm64-v8a" && cp "$steam_libs"/jni/*.so "$out/lib/arm64-v8a/"
 # The Rebuild Tool's Android package (fetch_recomp_android.sh, pinned): libbbrecomp.so, the static AArch64 program that builds the game's native code on the
-# phone (AotBuildService runs it from the native library folder: it is extracted, extractNativeLibs is true), and its bundle/ and variants/ files (assets/recomp,
-# copied out to files by RecompAssets) with its licenses appended to the notices. BB_SKIP_RECOMP=1: a development build without it (the app then only
-# imports native code built on a PC).
+# phone (AotBuildService runs it from the native library folder: it is extracted, extractNativeLibs is true), and its bundle/ files (assets/recomp,
+# copied out to files by RecompAssets) with its licenses appended to the notices. The hook and variant catalogs are not the package's: they come from
+# tools/recomp/variants (with their CATALOG_HASH), so the lists belong to the source being built. BB_SKIP_RECOMP=1: a development build without all of
+# it (the app then only imports a ready aot/ pair).
 if [[ ${BB_SKIP_RECOMP:-} != 1 ]]; then
     bash tools/android/fetch_recomp_android.sh >/dev/null \
         || { echo "The Rebuild Tool package is missing or does not match its sha256: bash tools/android/fetch_recomp_android.sh (BB_RECOMP_ANDROID_TARBALL=<file> uses a local one; BB_SKIP_RECOMP=1 builds without it)" >&2; exit 1; }
     recomp=$PWD/.local-deps/android/recomp/android
     cp "$recomp/libbbrecomp.so" "$out/lib/arm64-v8a/"
-    mkdir -p "$out/assets/recomp" && cp -r "$recomp/bundle" "$recomp/variants" "$recomp/VERSION" "$out/assets/recomp/"
+    mkdir -p "$out/assets/recomp/variants" && cp -r "$recomp/bundle" "$recomp/VERSION" "$out/assets/recomp/"
+    cp tools/recomp/variants/*.txt "$out/assets/recomp/variants/"
+    python3 -I tools/recomp/variants/catalog_hash.py "$out/assets/recomp/variants" > "$out/assets/recomp/variants/CATALOG_HASH"
     [[ -d $recomp/manifest ]] && cp -r "$recomp/manifest" "$out/assets/recomp/" # optional: the PC-made shard manifest
     # The PC-made shard manifest (bb-recomp --manifest-out; hashes and keys only, no game bytes) of Bloodborne 1.09 (CUSA03173), bundled as manifest/<name>.json
     # (RecompAssets picks the first *.json): tools/android/recomp-manifest/CUSA03173-01.09.json, written by the release tool. BB_RECOMP_MANIFEST=<file> bundles another one.
@@ -92,6 +95,7 @@ if [[ ${BB_SKIP_RECOMP:-} != 1 ]]; then
         echo "BB_RECOMP_MANIFEST: no such file: $BB_RECOMP_MANIFEST" >&2; exit 1
     fi
     { printf '\n--------------------------------------------------------------------------------\nBloodborne Android Rebuild Tool (libbbrecomp.so), GPL-3.0-or-later; what it links in\n--------------------------------------------------------------------------------\n\n'
+      printf 'Source: tools/recomp in https://github.com/ducvd89/Bloodborne-Android (the program is the v1.3.0 build, commit 6ebb33b, of\nthe archived repository ducvd89/Bloodborne-android-rebuild-tool; where the notices below name that repository as the source, see tools/recomp).\n\n'
       cat "$recomp/licenses/NOTICES.txt" "$recomp/licenses/ADDITIONAL_TERMS.md"
       for f in LLVM-Apache-2.0-with-LLVM-exception.txt FEX-MIT.txt x87-helpers-NOTICE.txt; do
           printf '\n--------------------------------------------------------------------------------\n%s\n--------------------------------------------------------------------------------\n\n' "$f"
