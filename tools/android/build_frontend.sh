@@ -118,7 +118,7 @@ ndk=${BB_NDK:-$PWD/.local-deps/android/sdk/ndk/29.0.14206865}
 ndk_host=$(basename "$(ndk_llvm "$ndk")")
 [[ -x $ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android28-clang ]] \
     || { echo "No NDK: $ndk (tools/android/build_bionic_deps.sh)" >&2; exit 1; }
-"$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android28-clang" -fuse-ld=lld -std=c11 -O2 -g "-ffile-prefix-map=$PWD/=" "-ffile-prefix-map=$PWD=." \
+"$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android28-clang" -fuse-ld=lld -std=c11 -O2 -g "-ffile-prefix-map=$HOME/=" "-ffile-prefix-map=$PWD/=" "-ffile-prefix-map=$PWD=." "-ffile-prefix-map=$(cd "$ndk" && pwd -P)/=ndk/" \
     -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libbbpresent.so -Wl,-z,max-page-size=16384 \
     -Itools/android/present tools/android/frontend/jni/bbpresent/bbpresent.c \
     -landroid -llog -lnativewindow -o "$out/lib/arm64-v8a/libbbpresent.so"

@@ -24,5 +24,22 @@ python3 tools/android/build_release_runtime.py
 BB_RUNTIME_ARCHIVE="$PWD/out/release/runtime.tar.gz" bash tools/android/build_frontend.sh
 cp out/thor/frontend/Bloodborne-Thor.apk "$apk"
 "${BB_ANDROID_SDK:-$PWD/.local-deps/android/sdk}/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+# Nothing of the PC that built it: no home folder path in any file of the APK, the runtime archive and the driver zips included.
+python3 -I - "$apk" <<'PY'
+import io, pathlib, sys, tarfile, zipfile
+home = str(pathlib.Path.home()).encode() + b'/'
+bad = []
+def look(name, data):
+    if home in data: bad.append(name)
+    if data[:2] == b'\x1f\x8b':
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            for m in tar:
+                if m.isfile(): look(name + '!' + m.name, tar.extractfile(m).read())
+    elif data[:4] == b'PK\x03\x04':
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for n in z.namelist(): look(name + '!' + n, z.read(n))
+look('apk', open(sys.argv[1], 'rb').read())
+if bad: sys.exit('The APK names the home folder of this PC in: ' + ', '.join(bad))
+PY
 (cd out/release && sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256")
 echo "Release APK: $apk"

@@ -259,7 +259,7 @@ final class RebuildDialog {
         if (plan == null) sub = "";
         else if (!ok) { sub = plan.blocker; subColor = WARN; }
         else sub = (resumePercent >= 0 ? "The finished parts are kept. " : quickKept ? "Reuses the files of the last build: only what changed is built again. " : "")
-            + (quickKept ? "usually shorter than a full build" : AotBuild.about(plan.etaSeconds * (resumePercent >= 0 ? 1 - resumePercent / 100.0 : 1)))
+            + (quickKept ? "Usually shorter than a full build" : AotBuild.about(plan.etaSeconds * (resumePercent >= 0 ? 1 - resumePercent / 100.0 : 1)))
             + " with the charger · needs about "
             + String.format(Locale.ROOT, "%.0f", Math.ceil(AotBuild.ramNeededGb(plan.jobs))) + " GB of free memory and "
             + String.format(Locale.ROOT, "%.1f", plan.storageNeed / 1073741824.0) + " GB of free storage";

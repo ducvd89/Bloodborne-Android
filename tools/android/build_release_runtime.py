@@ -58,6 +58,16 @@ def strip(path):
         subprocess.run([str(NDK_STRIP), '--strip-debug', str(path)], check=True)
 
 
+def blank_home(path):
+    """The third-party static libraries (OpenSSL, FFmpeg, protobuf) name folders under the home folder of the PC that built
+    them: the user's name in it becomes x's of the same length, so nothing in the file moves."""
+    home = str(Path.home()).encode() + b'/'
+    parent, name = home[:-1].rsplit(b'/', 1)
+    data = path.read_bytes()
+    if home in data:
+        path.write_bytes(data.replace(home, parent + b'/' + b'x' * len(name) + b'/'))
+
+
 def stage_runtime(stage):
     """bin/ and lib/ without debug info, executable (the app execs them from its data), and the patches."""
     shutil.rmtree(stage, ignore_errors=True)
@@ -71,6 +81,7 @@ def stage_runtime(stage):
             target = stage / 'bionic' / directory / name
             shutil.copy2(source, target)
             strip(target)
+            blank_home(target)
             target.chmod(0o755)
     source = BIONIC / 'share' / CA_BUNDLE
     if not source.is_file():
