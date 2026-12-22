@@ -7,6 +7,7 @@
 #include <set>
 #include <unordered_set>
 #include <xxhash.h>
+#include "video_core/buffer_cache/vram_pressure.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "bbport_timeline.h"
 #include "bbport_sections.h"
@@ -107,9 +108,24 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         runtime.FlushBarriers();
         buffer_cache.SubmitPendingArenaBinds(info);
     });
+    // After the buffer cache: its probes decide whether guest memory is used in place.
+    ReportLabelPath();
+    VideoCore::VramPressure::SetReclaim(&ReclaimMemory, this);
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+    VideoCore::VramPressure::SetReclaim(nullptr, nullptr);
+}
+
+bool Rasterizer::ReclaimMemory(void* rasterizer) {
+    auto& self = *static_cast<Rasterizer*>(rasterizer);
+    // Pending operations run on the thread that records (as PublishSignals): the draw recording
+    // thread, or the GPU command thread while that one is idle.
+    if (!(DrawPipe::OnStageB() || (self.OnStageA() && self.DrawPipeIdle()))) {
+        return false;
+    }
+    return self.scheduler.ReclaimFinished();
+}
 
 bool Rasterizer::HonestLabels() {
     static const bool on = [] {
@@ -343,12 +359,40 @@ bool Rasterizer::WriteTimestampOnGpu(VAddr address, bool end_of_pipe) {
     return timestamps->Write(address, end_of_pipe);
 }
 
-bool Rasterizer::WriteLabelOnGpu(VAddr address, u64 value, u32 num_bytes) {
-    static const bool enabled = [] {
+bool Rasterizer::GpuLabelsRequested() {
+    // bbport: off by default (upstream 0.8, 2858a1c): no measured gain from GPU-written labels, and
+    // they are the suspected cause of the heap corruption in upstream #32.
+    static const bool requested = [] {
         const char* env = std::getenv("BB_GPU_LABELS");
-        return !env || env[0] != '0';
+        return env && env[0] && env[0] != '0';
     }();
-    if (!enabled || !VideoCore::GuestInPlace() || !HonestLabels() ||
+    return requested;
+}
+
+bool Rasterizer::PortableGpuLabels() const {
+    static const bool forced = [] {
+        const char* env = std::getenv("BB_GPU_LABELS_PORTABLE");
+        return env && env[0] != '0';
+    }();
+    return forced || !instance.IsBufferMarkerSupported();
+}
+
+void Rasterizer::ReportLabelPath() const {
+    if (!HonestLabels()) {
+        // Copy mode (BB_UMA too): neither path below waits for the GPU.
+        std::printf("GPU: end-of-pipe labels are written by the CPU as the work before them is "
+                    "recorded (no guest memory in place: BB_GPU_LABELS has no effect)\n");
+    } else if (GpuLabelsRequested() && VideoCore::GuestInPlace() && !BbFreeCheck::Enabled()) {
+        std::printf("GPU: end-of-pipe labels are written by the GPU (BB_GPU_LABELS=1; %s)\n",
+                    PortableGpuLabels() ? "portable Vulkan updates" : "AMD buffer markers");
+    } else {
+        std::printf("GPU: end-of-pipe labels are written by a CPU thread after the GPU "
+                    "(BB_GPU_LABELS=1: by the GPU, with guest memory in place)\n");
+    }
+}
+
+bool Rasterizer::WriteLabelOnGpu(VAddr address, u64 value, u32 num_bytes) {
+    if (!GpuLabelsRequested() || !VideoCore::GuestInPlace() || !HonestLabels() ||
         BbFreeCheck::Enabled() || (num_bytes != 4 && num_bytes != 8) ||
         address % num_bytes != 0) {
         return false;
@@ -357,18 +401,7 @@ bool Rasterizer::WriteLabelOnGpu(VAddr address, u64 value, u32 num_bytes) {
     if (!target) {
         return false;
     }
-    static const bool force_portable = [] {
-        const char* env = std::getenv("BB_GPU_LABELS_PORTABLE");
-        return env && env[0] != '0';
-    }();
-    const bool marker = instance.IsBufferMarkerSupported() && !force_portable;
-    static const bool announced = [&] {
-        std::printf("GPU: end-of-pipe labels are written by the GPU (%s; "
-                    "BB_GPU_LABELS=0: by a CPU thread after the GPU)\n",
-                    marker ? "AMD buffer markers" : "portable Vulkan updates");
-        return true;
-    }();
-    (void)announced;
+    const bool marker = !PortableGpuLabels();
     if (occlusion) {
         occlusion->WriteBeforeLabel(); // the occlusion results before it (stream order)
     }
@@ -2355,6 +2388,7 @@ void Rasterizer::OnSubmit() {
     texture_cache.ProcessDownloadImages();
     texture_cache.RunGarbageCollector();
     runtime.TickFrame();
+    instance.SetCurrentFrameIndex(++vma_frame);
 }
 
 const PreparedStage* Rasterizer::FindPreparedStage(const Shader::Info& stage) const {

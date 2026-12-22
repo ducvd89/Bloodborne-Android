@@ -253,6 +253,9 @@ export BB_COPY_GPU_BUFFERS=1 BB_GPU_WRITE_TWINS=1 BB_GPU_WRITE_TWINS_MAX=65536
 # libbbgpu then follows the free memory and swap while the game runs: it lowers the budget when the
 # system runs short, and raises it back (never above this start) when it recovers (BB_GC_ADAPT=0:
 # keep it fixed). Idle copies of game memory go after 20 s instead of 60 s.
+# A refused GPU allocation does not stop the game at once: what was evicted is freed and it is tried
+# again, then in other memory types (BB_VRAM_FALLBACK=0: stops as before; BB_VRAM_ALLOC_LIMIT_MB=N,
+# tests: pretend the device memory is full past N MiB).
 meminfo_mb() {
     kb=$(sed -n "s/^$1: *\([0-9][0-9]*\) kB.*/\1/p" /proc/meminfo 2>/dev/null | tail -n 1)
     case $kb in ''|*[!0-9]*) echo 0 ;; *) echo $((kb / 1024)) ;; esac

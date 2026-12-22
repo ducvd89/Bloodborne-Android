@@ -2526,13 +2526,19 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 const u32 pipe_id = queue.pipe_id;
                 const bool writes = release.data_sel.Value() != DataSelect::None;
                 rasterizer->SignalAfterGpu(
-                    [release, pipe_id] {
+                    [release, pipe_id, raster = rasterizer] {
                         release.SignalFence(
                             [pipe_id] {
                                 Platform::IrqC::Instance()->Signal(
                                     static_cast<Platform::InterruptId>(pipe_id));
                             },
                             [](VAddr, u16, u16) {});
+                        // bbport: a VRAM copy of the label gets it too (as for EOP and EOS).
+                        if (const auto sel = release.data_sel.Value(); sel != DataSelect::None) {
+                            const u32 size = sel == DataSelect::Data32Low ? 4 : 8;
+                            raster->NoteLateCommandWrite(release.Address<VAddr>(),
+                                                         release.Address<void*>(), size);
+                        }
                     },
                     writes ? release.Address<VAddr>() : 0, release.DataQWord());
                 break;

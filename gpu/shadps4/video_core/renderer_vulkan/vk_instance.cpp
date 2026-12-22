@@ -928,8 +928,16 @@ void Instance::CreateAllocator() {
         const char* env = std::getenv("BB_VMA_BLOCK_MB");
         return VkDeviceSize(env ? std::max(1ul, std::strtoul(env, nullptr, 10)) : 64ul) << 20;
     }();
+    // bbport (upstream 0.8): the driver's own heap budget (VK_EXT_memory_budget, enabled with the
+    // device) instead of VMA's 80 % estimate. Only allocations with WITHIN_BUDGET are refused by
+    // it, and those are retried without it (vram_pressure.h).
+    const bool driver_budget =
+        supports_memory_budget &&
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties2 != nullptr;
     const VmaAllocatorCreateInfo allocator_info = {
-        .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+        .flags = static_cast<VmaAllocatorCreateFlags>(
+            VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT |
+            (driver_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0)),
         .physicalDevice = physical_device,
         .device = *device,
         .preferredLargeHeapBlockSize = block_size,
@@ -945,6 +953,14 @@ void Instance::CreateAllocator() {
         UNREACHABLE_MSG("Failed to initialize VMA with error {}",
                         vk::to_string(vk::Result{result}));
     }
+    std::printf("GPU: allocation budget %s\n",
+                driver_budget ? "from the driver (VK_EXT_memory_budget)"
+                              : "estimated (80 % of each heap)");
+}
+
+void Instance::SetCurrentFrameIndex(u32 frame_index) const {
+    // VMA asks the driver for the budget here (with VK_EXT_memory_budget).
+    vmaSetCurrentFrameIndex(allocator, frame_index);
 }
 
 void Instance::CollectDeviceParameters() {

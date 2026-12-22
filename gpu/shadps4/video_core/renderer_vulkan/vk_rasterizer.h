@@ -213,8 +213,15 @@ public:
     /// (EVENT_WRITE_EOP/EOS) written by the GPU itself once the work recorded before it is done,
     /// as the command processor does: a buffer marker into the game's memory, where the CPU sees
     /// it. Registered for WAIT_REG_MEM like the CPU-written ones. False (the caller signals it
-    /// from the CPU): not in GPU-visible guest memory, no VK_AMD_buffer_marker, BB_GPU_LABELS=0.
+    /// from the CPU): not in GPU-visible guest memory, no VK_AMD_buffer_marker, BB_GPU_LABELS not 1 (the default).
     bool WriteLabelOnGpu(VAddr address, u64 value, u32 num_bytes);
+    /// BB_GPU_LABELS=1; BB_GPU_LABELS_PORTABLE=1 (or no VK_AMD_buffer_marker) for portable updates.
+    static bool GpuLabelsRequested();
+    bool PortableGpuLabels() const;
+    /// One line at start: who writes the end-of-pipe labels.
+    void ReportLabelPath() const;
+    /// bbport: VramPressure's reclaim hook: frees evicted textures where this thread may.
+    static bool ReclaimMemory(void* rasterizer);
     /// bbport: a ZPASS_DONE event (the game's occlusion query) at `address` for `pairs` depth
     /// blocks, in stream order (vk_occlusion.h). False when it is left to the caller (the old
     /// memory model).
@@ -682,6 +689,7 @@ private:
     bool pipeline_is_compute = false; ///< bbport: the bound pipeline of BindResources
     bool scene_debug_frame = false; ///< BB_SCENE_DEBUG: this frame's passes are printed
     u32 preupload_frame = ~0u; ///< bbport: frame of the last background pre-upload
+    u32 vma_frame = 0;         ///< bbport: frames counted for VMA's budget (OnSubmit)
     bool PendingWriteOverlaps(VAddr address, u64 size);
     /// bbport (BB_FAULT_DRAIN): before a write fault of the GPU command thread changes the caches
     /// for [addr, addr + size): waits for the draw recording thread only when a queued packet may

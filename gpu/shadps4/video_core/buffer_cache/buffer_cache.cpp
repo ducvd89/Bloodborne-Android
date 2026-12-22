@@ -23,6 +23,7 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/buffer_cache/vram_pressure.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker.h"
@@ -2147,7 +2148,7 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
             memory = allocate(size);
         }
         if (!memory) {
-            TextureCache::NoteVramShort();
+            VramPressure::NoteOutOfMemory();
             static std::atomic<u32> told{0};
             if (told.fetch_add(1, std::memory_order_relaxed) < 8) {
                 std::printf("Guest memory: VRAM is full (%llu MiB wanted): textures go sooner\n",
@@ -2180,8 +2181,7 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
             // collector evicted are destroyed only once the GPU is past them (deferred deletion),
             // so their memory was still taken. Wait for the submitted work (not the one being
             // recorded), run those deletions, try again before giving up.
-            scheduler.WaitSubmittedWork();
-            scheduler.PopPendingOperations();
+            scheduler.ReclaimFinished();
             memory = allocate(size);
             if (!memory) {
                 memory = other_types();
@@ -2202,7 +2202,9 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
     const u64 offset = residency_used;
     residency_used += bytes;
     residency_chunks[static_cast<VkDeviceMemory>(residency_memory)].used += bytes;
-    if (!spare_residency.valid() && residency_used * 2 >= residency_size) {
+    // bbport: nothing taken ahead of need while memory is short.
+    if (!spare_residency.valid() && residency_used * 2 >= residency_size &&
+        !VramPressure::RecentlyExhausted()) {
         spare_residency = std::async(std::launch::async, allocate, ResidencyBlock);
     }
     NoteResidencyUnused();

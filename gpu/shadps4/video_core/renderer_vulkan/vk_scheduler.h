@@ -1078,9 +1078,22 @@ public:
     /// Will be run when submitting or calling PopPendingOperations.
     void DeferOperation(Common::UniqueFunction<void>&& func) {
         std::unique_lock lk(pending_ops_mutex);
-        pending_ops.emplace(std::move(func), CurrentTick());
+        pending_ops.emplace_back(std::move(func), CurrentTick());
         num_pending_ops.fetch_add(1, std::memory_order_release);
     }
+
+    /// bbport: DeferOperation of an operation that only destroys GPU objects (no cache locks, no
+    /// allocations, nothing deferred): ReclaimFinished may run it from inside an allocation.
+    void DeferDestroy(Common::UniqueFunction<void>&& func) {
+        std::unique_lock lk(pending_ops_mutex);
+        pending_ops.emplace_back(std::move(func), CurrentTick(), true);
+        num_pending_ops.fetch_add(1, std::memory_order_release);
+    }
+
+    /// bbport: the recording thread, short of memory: waits for the submitted work (not the one
+    /// being recorded) and runs the DeferDestroy operations it was holding back. False when
+    /// nothing went, and from inside a pending operation.
+    bool ReclaimFinished();
 
     /// Defers an operation until the gpu has reached the current cpu tick.
     /// Runs as soon as possible in another thread.
@@ -1268,8 +1281,9 @@ private:
     struct PendingOp {
         Common::UniqueFunction<void> callback;
         u64 gpu_tick;
+        bool destroy_only = false; ///< bbport: DeferDestroy
     };
-    std::queue<PendingOp> pending_ops;
+    std::deque<PendingOp> pending_ops;
     std::recursive_mutex pending_ops_mutex;
     u32 pending_polls = 0; // bbport
     std::atomic<u32> num_pending_ops{0}; ///< bbport: pending_ops.size(), checked without the lock
