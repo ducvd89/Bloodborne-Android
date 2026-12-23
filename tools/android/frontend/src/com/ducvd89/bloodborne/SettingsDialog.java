@@ -109,6 +109,7 @@ final class SettingsDialog {
         {"cheat_health","Infinite health","Your HP refills to full every frame","0"},
         {"cheat_items","Infinite blood vials and items","Using a blood vial, bullet or other item leaves its count as it was "
             +"(items moved to storage or given away stay too)","0"},
+        {"cheat_keep_echoes","Keep echoes","Blood echoes dropped on death return to you automatically instead of staying in the bloodstain","0"},
     };
     private static final String[] UPSCALER_VALUES={"off","fsr3","gsr2"};
     private static final String[] UPSCALER_NAMES={"Off","FSR 3.1",
@@ -523,15 +524,15 @@ final class SettingsDialog {
                 for (int i=0;i<CHEATS.length;++i) changed.put(CHEATS[i][0],toggles[i].isChecked() ? "1" : "0");
                 // The running game follows cheats.state (probe.c reads it): no restart.
                 boolean ok=save(changed) && writeCheatState(new File(file.getParentFile(),"cheats.state"),
-                    toggles[0].isChecked(),toggles[1].isChecked());
+                    toggles[0].isChecked(),toggles[1].isChecked(),toggles[2].isChecked());
                 android.widget.Toast.makeText(activity,ok ? "Cheats applied" : "The cheats could not be saved",
                     android.widget.Toast.LENGTH_SHORT).show();
             }).show();
     }
 
-    /** "10": infinite health on, items off (run-bionic.sh's BB_CHEATS_FILE), written whole and synced, then renamed. */
-    private static boolean writeCheatState(File state,boolean health,boolean items) {
-        try { SafeWrite.write(state,(health ? "1" : "0")+(items ? "1" : "0")+"\n"); }
+    /** "100": infinite health on, items off, keep echoes off (run-bionic.sh's BB_CHEATS_FILE), written whole and synced, then renamed. */
+    private static boolean writeCheatState(File state,boolean health,boolean items,boolean keepEchoes) {
+        try { SafeWrite.write(state,(health ? "1" : "0")+(items ? "1" : "0")+(keepEchoes ? "1" : "0")+"\n"); }
         catch (Exception ex) { android.util.Log.e("Bloodborne","cheats: "+ex); return false; }
         return true;
     }

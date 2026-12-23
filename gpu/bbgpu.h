@@ -57,6 +57,9 @@ void bbgpu_adpf_thread_named(const char *name);
 /* Infinite health for the local player only, refilled once a frame by the frame rate hooks
  * (bbport_cheats.cpp); probe.c's cheat_poller switches it when bbgpu_frame_hooks_installed(). */
 void bbgpu_cheat_health(int on);
+/* Keep echoes after death for the local player only
+ * (bbport_cheats.cpp); probe.c's cheat_poller switches it when bbgpu_frame_hooks_installed(). */
+void bbgpu_cheat_keep_echoes(int on);
 /* Frames sent to the presenter so far (the stall dump waits for the first). */
 uint64_t bbgpu_flip_count(void);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
