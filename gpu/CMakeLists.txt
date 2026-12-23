@@ -258,6 +258,11 @@ add_executable(cp-fastpath-test EXCLUDE_FROM_ALL ../tests/test_cp_fastpath.cpp
 target_compile_options(cp-fastpath-test PRIVATE -UNDEBUG)
 target_include_directories(cp-fastpath-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(cp-fastpath-test PRIVATE fmt::fmt Boost::headers)
+# A compute queue's counter that went back: what counts as lost (tests/test_label_guard.cpp).
+add_executable(label-guard-test EXCLUDE_FROM_ALL ../tests/test_label_guard.cpp)
+target_include_directories(label-guard-test PRIVATE shim)
+target_compile_options(label-guard-test PRIVATE -UNDEBUG)
+
 # A refused GPU allocation: the retries and their timing (tests/test_vram_retry.cpp).
 add_executable(vram-retry-test EXCLUDE_FROM_ALL ../tests/test_vram_retry.cpp)
 target_compile_options(vram-retry-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)

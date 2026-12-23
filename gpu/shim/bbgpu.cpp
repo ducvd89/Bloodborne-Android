@@ -1,3 +1,4 @@
+#include "bbport_label_guard.h"
 #include "bbport_write_log.h"
 #include "bbport_game_menu.h"
 #include "bbport_display.h"
@@ -215,6 +216,11 @@ void MemoryManager::ReadBacking(VAddr address, void* data, u64 size) {
 }
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
     BbWriteLog::Note(reinterpret_cast<uintptr_t>(address), data, size, BbWriteLog::Backing);
+    BbLabelGuard::labels.NoteOverlap(reinterpret_cast<uintptr_t>(address), data, size, [] {
+        return std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count());
+    });
     return runtime_memory_write_backing(reinterpret_cast<uintptr_t>(address), data, size) != 0;
 }
 void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms) {

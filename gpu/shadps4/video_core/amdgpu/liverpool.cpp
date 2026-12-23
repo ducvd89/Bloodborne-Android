@@ -37,6 +37,7 @@
 #include "video_core/amdgpu/cp_fastpath.h"
 #include "bbport_write_log.h"
 #include "bbport_free_check.h"
+#include "bbport_label_guard.h"
 #include "bbport_gnm_hooks.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_selftest.h"
@@ -415,6 +416,111 @@ void StoreLabel(void* address, u64 value, u32 num_bytes) {
         }
     }
 }
+
+u64 LabelClock() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/// bbport (bbport_label_guard.h): a compute queue's label was just written.
+void NoteReleasedLabel(const PM4CmdReleaseMem& release) {
+    const auto sel = release.data_sel.Value();
+    const VAddr address = release.Address<VAddr>();
+    if ((sel != DataSelect::Data32Low && sel != DataSelect::Data64) || (address & 3) != 0) {
+        return;
+    }
+    auto* label = reinterpret_cast<u32*>(address);
+    BbLabelGuard::labels.Note(address, release.DataDWord(),
+                              __atomic_load_n(label, __ATOMIC_ACQUIRE), LabelClock());
+}
+
+/// BB_LABEL_LOSS_TEST=N (tests): the graphics queue reaches a wait for the last count of a label
+/// that has counted N times or more: the label goes back to the count before it, once.
+void LoseLabelForTest(const PM4CmdWaitRegMem& wait) {
+    static const u32 loss_test = [] {
+        const char* env = std::getenv("BB_LABEL_LOSS_TEST");
+        return env ? u32(std::max(0, std::atoi(env))) : 0u;
+    }();
+    static bool done = false;
+    if (loss_test == 0 || done ||
+        wait.mem_space.Value() != PM4CmdWaitRegMem::MemSpace::Memory) {
+        return;
+    }
+    auto* label = wait.Address<u32*>();
+    const auto* entry = BbLabelGuard::labels.Find(reinterpret_cast<VAddr>(label));
+    if (!entry || entry->run < std::max(loss_test, 2u) || wait.ref != entry->last ||
+        __atomic_load_n(label, __ATOMIC_ACQUIRE) != entry->last) {
+        return;
+    }
+    done = true;
+    __atomic_store_n(label, entry->previous, __ATOMIC_RELEASE);
+    std::printf("GPU: label guard test: %#x at %p written back to %#x\n", entry->last,
+                static_cast<void*>(label), entry->previous);
+}
+
+/// bbport: a WAIT_REG_MEM that stays unmet. Asked in its loop; looks once a second.
+struct StuckWait {
+    u32 spins = 0;
+    u32 looks = 0;
+    u64 since = 0, next = 0;
+
+    void Look(const PM4CmdWaitRegMem& wait, const char* queue) {
+        if ((++spins & 1023) != 1) {
+            return;
+        }
+        const u64 now = LabelClock();
+        if (since == 0) {
+            since = now;
+            next = now + 1'000'000;
+            return;
+        }
+        if (now < next || wait.mem_space.Value() != PM4CmdWaitRegMem::MemSpace::Memory) {
+            return;
+        }
+        next = now + 1'000'000;
+        ++looks;
+        auto* label = wait.Address<u32*>();
+        u32 current = __atomic_load_n(label, __ATOMIC_ACQUIRE);
+        const auto* entry = BbLabelGuard::labels.Find(reinterpret_cast<VAddr>(label));
+        const auto verdict =
+            BbLabelGuard::Table::Judge(entry, current, entry && wait.TestValue(entry->last));
+        static const bool repair = [] {
+            const char* env = std::getenv("BB_LABEL_REPAIR");
+            return !env || env[0] != '0';
+        }();
+        const bool lost = verdict == BbLabelGuard::Verdict::Lost;
+        // Lost: told and repaired at once. The rest is told once, after 5 s.
+        if (!(lost && (repair || looks == 1)) && looks != 5) {
+            return;
+        }
+        std::printf("GPU: the %s queue has waited %.1f s for the label at %p: it holds %#x, the "
+                    "wait is for %#x (function %u, mask %#x)\n",
+                    queue, double(now - since) / 1e6, static_cast<void*>(label), current, wait.ref,
+                    u32(wait.function.Value()), wait.mask);
+        if (entry) {
+            std::printf("GPU: that label: the last value written was %#x, %.3f s ago (it read %#x "
+                        "then), %#x before it, %u counts in a row; GPU results over it: %u",
+                        entry->last, double(now - entry->written_us) / 1e6, entry->read_back,
+                        entry->previous, entry->run,
+                        entry->overlaps.load(std::memory_order_relaxed));
+            if (entry->overlaps.load(std::memory_order_relaxed) != 0) {
+                std::printf(", the last %.3f s ago with %#x",
+                            double(now - entry->overlap_us.load(std::memory_order_relaxed)) / 1e6,
+                            entry->overlap_value.load(std::memory_order_relaxed));
+            }
+            std::printf("\n");
+        }
+        if (lost && repair) {
+            // Only over the value seen: a write in between stays.
+            const bool stored = __atomic_compare_exchange_n(
+                label, &current, entry->last, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            std::printf("GPU: lost signal %s (%#x)\n",
+                        stored ? "written again" : "changed meanwhile, left alone", entry->last);
+        }
+        std::fflush(stdout);
+    }
+};
 
 void SignalEop(const PM4CmdEventWriteEop& eop, u64 seq) {
     eop.SignalFence(
@@ -2051,9 +2157,12 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 }
                 // Else the value may come from a fence that thread has yet to write: let it
                 // catch up before yielding to other queues.
+                LoseLabelForTest(*wait_reg_mem);
                 const bool met = wait_reg_mem->Test(regs.reg_array);
                 const auto wait_start = std::chrono::steady_clock::now();
+                StuckWait stuck;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
+                    stuck.Look(*wait_reg_mem, "graphics");
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                         continue;
@@ -2488,7 +2597,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         case PM4ItOpcode::WaitRegMem: {
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+            StuckWait stuck;
             while (!wait_reg_mem->Test(regs.reg_array)) {
+                stuck.Look(*wait_reg_mem, "compute");
                 // BB_HONEST_LABELS: the value may come from a fence waiting for work not
                 // submitted yet; this thread would spin on it forever.
                 if (rasterizer && rasterizer->HasUnsubmittedSignals()) {
@@ -2567,6 +2678,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 [this](VAddr dst, u16 gds_index, u16 num_dwords) {
                     rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
                 });
+            NoteReleasedLabel(*release_mem);
             break;
         }
         case PM4ItOpcode::EventWrite: {
