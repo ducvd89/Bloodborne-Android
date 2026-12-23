@@ -23,6 +23,8 @@
 
 A port of Bloodborne (PS4, **v1.09**), not an emulator. Experimental. You need your own copy of the game.
 
+> **New in 2.5.2: no more sinking into the ground, and a new shader translator.** Model detail goes back to **Game default** once with this update: "Lowest", the default until now, could draw the ground above the one you walk on. The new shader translator (v2) is on for the game's compute shaders: **if the game crashes or stays black, turn off Menu → Debug options → Shader translator v2.** A rare freeze while loading now repairs itself. After this update the app asks you to **rebuild the native code once**, as in 2.5.1. Updates in place from 2.5.1.
+
 > **New in 2.5.1: a native code rebuild is required, steadier cloth, plants and effects, and Turnip Gen8 V41 Patched.** After this update the app asks you to **rebuild the native code once**: connect the charger. It takes about 30 seconds on a Snapdragon 8 Gen 2 when the app still has the files of its last build, about 7 minutes otherwise. Your saves and settings stay. Native code made by an older version, or on a PC, no longer starts the game. Cloth, plants and effects now move at the right speed when the frame rate changes. The bundled Adreno driver is now StevenMXZ's Turnip Gen8 V41 Patched, and the swapped red and blue with V41 drivers are fixed. Bloodframe 2.1.0 adds an experimental LSFG 4.0 model, which costs more than LSFG 3.1 in performance mode. (2.5.0 was withdrawn: its LSFG 4.0 was too slow.) Updates in place from 2.4.2 and 2.5.0.
 
 > **New in 2.4.2: Infinite Health for you only, a log for black screens, and Turnip Gen8 V39 Patched.** With the Infinite Health cheat on, hostile human NPCs and hunters (Father Gascoigne, Henryk) can be defeated again: only your HP is refilled. If the game shows no picture 90 seconds after it starts, the log now records where each of its threads is, so a black screen can be reported with Menu → Report a problem. The bundled Adreno driver is now StevenMXZ's Turnip Gen8 V39 Patched (installed on the first start). No native code rebuild is needed. Updates in place from 2.4.1.
@@ -135,10 +137,10 @@ Swipe in from the left edge or press Back.
 
 ## Settings and performance
 
-The defaults are tuned on the AYN Thor: **GSR 2 Performance** at 1080p output (a 960×540 scene), costly effects off, lowest model detail, 60 FPS limit. Updating from 0.10.x or older switches the upscaler to GSR 2 once; you can change it back in Graphics settings.
+The defaults are tuned on the AYN Thor: **GSR 2 Performance** at 1080p output (a 960×540 scene), costly effects off, the game's own model detail, 60 FPS limit. Updating from 0.10.x or older switches the upscaler to GSR 2 once; you can change it back in Graphics settings.
 
 - **Upscaler presets** set the scene size relative to the output: Quality 67%, Balanced 59%, Performance 50%, Ultra Performance 33%.
-- **Model detail** matters more than resolution on the Thor: the GPU spends most of its time on geometry.
+- **Model detail**: "Lowest" draws distant models from their roughest version and keeps near ones whole; "Lower" takes every model one step down, near ones too.
 - **Above 1080p** uses much more memory: stay at 1080p or below with less than 12 GB of RAM.
 - **Keep game speed when FPS drops** (on): the game keeps its speed down to 20 FPS. Turn it off if physics misbehave.
 

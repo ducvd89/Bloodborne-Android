@@ -1992,11 +1992,12 @@ public final class MainActivity extends Activity {
                      PrintWriter out=new PrintWriter(gameLog)) {
                     for (String line:modsLog) out.println(line);
                     out.flush();
-                    boolean driverTrouble=false;
+                    boolean driverTrouble=false, shaderV2=false;
                     String stopLine=null;
                     String line; while ((line=r.readLine())!=null) {
                         out.println(OnlineSettings.scrub(line)); out.flush();
                         if (!driverTrouble && driverTrouble(line)) driverTrouble=true;
+                        if (line.startsWith("GPU: BB_SHADER_V2=on: compute on")) shaderV2=true;
                         if (line.startsWith("STOP:")) stopLine=line; // the native code's own reason (a miss, a library for another game build)
                     }
                     int code=launched.waitFor();
@@ -2005,7 +2006,8 @@ public final class MainActivity extends Activity {
                         error("Game stopped ("+code+")."+(stopLine!=null ? "\n"+stopLine : "")+(driverTrouble
                             ? " It looks like a GPU driver problem: Menu \u2192 GPU driver, pick another driver package"
                               +" (Download lists more), then restart."
-                            : " Open the menu to restart."));
+                            : " Open the menu to restart.")
+                            +(shaderV2 && code!=0 && stopLine==null ? "\nIf it keeps crashing: Menu \u2192 Debug options, turn off Shader translator v2." : ""));
                     }
                 } catch (Exception ex) {
                     // A restart (settings, cheats) kills this process on purpose: its reader is

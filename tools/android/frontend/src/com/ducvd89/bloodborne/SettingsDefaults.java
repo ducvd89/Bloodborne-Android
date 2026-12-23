@@ -136,16 +136,45 @@ final class SettingsDefaults {
         write(marker,mark);
     }
 
+    /** 2.5.2: the game's own model detail is the default. "Lowest" (the default until then) drew the ground from its far
+     *  model, above the one walked on. Once, every bbport.ini from before it gets model_lod=0, whatever was chosen; the
+     *  player may change it afterwards. The marker holds 1 and is written last (a crash before it repeats the step). */
+    private static final String LOD_MARKER="model_lod_default";
+    static void resetModelDetail(File base) throws IOException {
+        File marker=new File(base,LOD_MARKER), ini=new File(base,"bbport.ini");
+        if (revision(marker)>=1) return;
+        if (ini.isFile()) {
+            List<String> out=new ArrayList<>();
+            boolean changed=false;
+            for (String line:lines(ini)) {
+                if ("model_lod".equals(keyOf(line))) { // the last line of a key wins: every one is set
+                    String fixed="model_lod=0";
+                    if (!fixed.equals(line.trim())) changed=true;
+                    out.add(fixed);
+                    continue;
+                }
+                out.add(line);
+            }
+            if (changed) {
+                write(ini,out);
+                android.util.Log.i("Bloodborne","model detail set to the game's own (model_lod set to 0, 2.5.2)");
+            }
+        }
+        List<String> mark=new ArrayList<>(); mark.add("1");
+        write(marker,mark);
+    }
+
     /** Applies the defaults in base (the bbport directory) when this revision has not been yet. Does
      *  nothing, and writes no marker, while the defaults file is missing. Throws when the files cannot
      *  be written; the marker is last, so the next start tries again. */
     static void apply(File base) throws IOException {
         // A hard reset can leave files of NUL bytes (written, never synced): settings and markers of that kind
         // are taken as missing, so the defaults apply as on a first install.
-        for (String name:new String[]{"bbport.ini",MARKER,FAULT_MARKER,GSR2_MARKER,SKIP_MARKER}) SafeWrite.repair(new File(base,name));
+        for (String name:new String[]{"bbport.ini",MARKER,FAULT_MARKER,GSR2_MARKER,SKIP_MARKER,LOD_MARKER}) SafeWrite.repair(new File(base,name));
         resetFaultSwitches(base);
         switchToGsr2(base);
         switchOffSkipNetworkChoice(base);
+        resetModelDetail(base);
         File marker=new File(base,MARKER), ini=new File(base,"bbport.ini"), defaults=new File(base,"bbport.default.ini");
         if (revision(marker)>=REVISION || !defaults.isFile()) return;
         List<String> wantedLines=lines(defaults);

@@ -27,6 +27,7 @@ final class DebugDialog {
     private static final String[][] EXPERIMENTAL={
         {"unified_memory","Unified memory","The game's buffers (vertex and index data) are shared with the GPU in place instead of copied: less RAM; textures stay copies. Adreno only; other GPUs and drivers that fail the start-up checks keep copies (see the log). Turn off if you see crashes or glitches.","1"},
         {"debug_vram_copy_queue","Free old GPU memory (FIFO)","Keeps GPU copies of game memory under a cap: once it is reached, throws away the oldest copies not used for 20 s, so memory stops growing on long sessions. Turn off if you see missing geometry or stutter.","1"},
+        {"debug_shader_v2","Shader translator v2","The new translator for the game's compute shaders; a shader it cannot handle keeps the old one. Turn this off first if the game crashes, stays black or shows wrong lighting or effects.","1"},
     };
     /** The cap of the FIFO above, in MB: a single choice, used only while that switch is on. */
     private static final String CAP_KEY="debug_vram_copy_cap_mb", CAP_SWITCH="debug_vram_copy_queue", CAP_DEFAULT="512";
