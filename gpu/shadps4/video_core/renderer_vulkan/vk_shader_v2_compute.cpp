@@ -7,10 +7,15 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
+#include <vector>
+
+#include <fmt/format.h>
 
 #include "common/hash.h"
 #include "core/emulator_settings.h"
@@ -90,6 +95,56 @@ bool Resolve(const GcnV2::Plan::Resource& resource, std::span<const u32> flat,
         }
     }
     return true;
+}
+
+/// A guest table the module reads through a user-data pointer, and how much of it.
+struct Table {
+    u32 root;
+    u32 bytes;
+};
+
+/// The tables of a plan: its S_LOADs, and the descriptors that live in one (the module reads a
+/// V#'s stride there). One entry per pointer, long enough for the furthest word.
+std::vector<Table> TablesOf(const GcnV2::Plan::Plan& plan) {
+    std::vector<Table> out;
+    const auto add = [&](u32 root, u32 bytes) {
+        bytes = (bytes + 3u) & ~3u;
+        const auto at = std::ranges::find(out, root, &Table::root);
+        if (at == out.end()) {
+            out.push_back({root, bytes});
+        } else {
+            at->bytes = std::max(at->bytes, bytes);
+        }
+    };
+    for (const auto& resource : plan.resources) {
+        if (resource.kind == Kind::Constant) {
+            add(resource.root, resource.offset + resource.dwords * u32(sizeof(u32)));
+            continue;
+        }
+        for (u32 i = 0; i < resource.dwords && i < resource.sources.size(); ++i) {
+            if (resource.sources[i].table) {
+                add(resource.sources[i].root, resource.sources[i].offset + u32(sizeof(u32)));
+            }
+        }
+    }
+    return out;
+}
+
+/// BB_SHADER_V2_SPIRV_DUMP=<dir> (as upstream's): every module as v2 wrote it, for spirv-val on a
+/// host (the device build has no SPIRV-Tools), and its GCN program beside it.
+void Dump(u64 pgm_hash, u64 key, std::span<const u32> spirv, std::span<const u32> code) {
+    static const char* const dir = std::getenv("BB_SHADER_V2_SPIRV_DUMP");
+    if (dir == nullptr || dir[0] == '\0') {
+        return;
+    }
+    const auto write = [](const std::string& path, std::span<const u32> words) {
+        if (FILE* file = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(words.data(), sizeof(u32), words.size(), file);
+            std::fclose(file);
+        }
+    };
+    write(fmt::format("{}/v2_{:016x}_{:016x}.spv", dir, pgm_hash, key), spirv);
+    write(fmt::format("{}/v2_{:016x}.gcn", dir, pgm_hash), code);
 }
 
 /// V#/T#/S# words from user data, immediates or one table per descriptor.
@@ -318,6 +373,30 @@ std::vector<u32> DeclaredBindings(std::span<const u32> spirv) {
     return out;
 }
 
+/// The binding a pipeline gives `binding`: its place among the module's own, from 0. v2 numbers the
+/// constant tables from 16384 and the user data 65535, and drivers keep an entry per number up to
+/// the highest one. Turnip hashes those entries with a 16-bit counter: at 65535 (65536 entries)
+/// vkCreatePipelineLayout never returned.
+u32 DenseBinding(std::span<const u32> bindings, u32 binding) {
+    return u32(std::ranges::lower_bound(bindings, binding) - bindings.begin());
+}
+
+/// Renumbers the module's Binding decorations with DenseBinding.
+void MakeBindingsDense(std::span<u32> spirv, std::span<const u32> bindings) {
+    constexpr u32 OpDecorate = 71, DecorationBinding = 33;
+    for (size_t at = 5; at < spirv.size();) {
+        const u32 words = spirv[at] >> 16;
+        if (words == 0 || at + words > spirv.size()) {
+            break;
+        }
+        if ((spirv[at] & 0xffff) == OpDecorate && words >= 4 &&
+            spirv[at + 2] == DecorationBinding) {
+            spirv[at + 3] = DenseBinding(bindings, spirv[at + 3]);
+        }
+        at += words;
+    }
+}
+
 class V2ComputePipeline final : public Pipeline {
 public:
     V2ComputePipeline(const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
@@ -400,6 +479,7 @@ struct ShaderV2Compute::Program {
 struct ShaderV2Compute::Variant {
     std::unique_ptr<V2ComputePipeline> pipeline; ///< null: refused
     std::vector<u32> bindings;                   ///< the module's, sorted
+    std::vector<Table> tables; ///< the guest tables it reads
     GcnV2::Plan::Plan plan;
     bool Declares(u32 binding) const {
         return std::ranges::binary_search(bindings, binding);
@@ -441,10 +521,8 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
 
     const GcnV2::Plan::BufferFormatFetcher fetch = [flat](const GcnV2::Plan::Resource& resource,
                                                           Gcn::Buffer& sharp) {
-        // Formats from tables are not part of the old permutation's key: refused.
         std::array<u32, 8> dwords{};
-        if (resource.dwords != 4 || std::ranges::any_of(resource.sources, &GcnV2::Plan::DwordSource::table) ||
-            !Resolve(resource, flat, dwords)) {
+        if (resource.dwords != 4 || !Resolve(resource, flat, dwords)) {
             return false;
         }
         std::memcpy(&sharp, dwords.data(), sizeof(sharp));
@@ -464,16 +542,18 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
     auto& program = programs[info.pgm_hash];
     if (!program) {
         program = std::make_unique<Program>();
-        auto translation = translate();
-        if (!translation.ok) {
-            program->reason = translation.reason.empty() ? "translate" : translation.reason;
+        std::string detail;
+        if (!GcnV2::BuildProgramPlan(code, program->plan, program->reason, detail,
+                                     GcnV2::Spirv::Stage::Compute, nullptr)) {
+            if (program->reason.empty()) {
+                program->reason = "translate";
+            }
         } else {
-            program->reason = BindablePlan(translation.plan);
-            if (program->reason.empty() && translation.plan.shared_uses != 0 &&
+            program->reason = BindablePlan(program->plan);
+            if (program->reason.empty() && program->plan.shared_uses != 0 &&
                 compute.lds_size == 0) {
                 program->reason = "compute_lds";
             }
-            program->plan = std::move(translation.plan);
         }
         if (!program->reason.empty()) {
             ShaderV2::NoteProgram(ShaderV2::Stage::Compute, info.pgm_hash, program->reason);
@@ -513,6 +593,28 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
                                    (u64(sampler.force_degamma) << 33));
     }
 
+    // The formats the module bakes in, from the V#s this dispatch binds (upstream's FormatSalt and
+    // TableFormatsState).
+    for (const auto& resource : program->plan.resources) {
+        if (resource.kind != Kind::Buffer ||
+            (resource.usage & GcnV2::Plan::UsageFormatted) == 0) {
+            continue;
+        }
+        Gcn::Buffer sharp{};
+        if (!fetch(resource, sharp)) {
+            return refuse("format_unknown");
+        }
+        const auto format = GcnV2::Plan::FormatOfSharp(sharp);
+        u64 word = u64(resource.slot) | (u64(format.data_format) << 32) |
+                   (u64(format.num_format) << 40) | (u64(format.num_conversion) << 48);
+        key = HashCombine(key, word);
+        word = 0;
+        for (const auto component : format.swizzle.array) {
+            word = (word << 8) | u64(component);
+        }
+        key = HashCombine(key, word);
+    }
+
     auto& variant = variants[key];
     if (!variant) {
         variant = std::make_unique<Variant>();
@@ -520,6 +622,13 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
         auto translation = translate();
         if (!translation.ok) {
             reason = translation.reason.empty() ? "translate" : translation.reason;
+            if (!translation.detail.empty()) {
+                std::printf("GPU: shader v2 compute: program %016llx: %s: %s\n",
+                            (unsigned long long)info.pgm_hash, reason.c_str(),
+                            translation.detail.c_str());
+            }
+        } else {
+            Dump(info.pgm_hash, key, translation.spirv, code);
         }
         if (reason.empty() && compute.lds_size > instance.GetPhysicalDevice()
                                                       .getProperties()
@@ -551,9 +660,7 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
             add(UserDataBinding, vk::DescriptorType::eStorageBuffer);
             for (const auto& resource : variant->plan.resources) {
                 switch (resource.kind) {
-                case Kind::Constant:
-                    add(ConstantBinding(resource.root), vk::DescriptorType::eStorageBuffer);
-                    break;
+                case Kind::Constant: // the table's snapshot, at the S_LOAD's own slot
                 case Kind::Buffer:
                 case Kind::Gds:
                     add(resource.slot, vk::DescriptorType::eStorageBuffer);
@@ -570,9 +677,30 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
                     break;
                 }
             }
+            variant->tables = TablesOf(variant->plan);
+            std::erase_if(variant->tables, [&](const Table& table) {
+                return !variant->Declares(ConstantBinding(table.root)) &&
+                       std::ranges::none_of(variant->plan.resources, [&](const auto& resource) {
+                           return resource.kind == Kind::Constant && resource.root == table.root &&
+                                  variant->Declares(resource.slot);
+                       });
+            });
+            for (const auto& table : variant->tables) {
+                add(ConstantBinding(table.root), vk::DescriptorType::eStorageBuffer);
+            }
             if (layout.size() != variant->bindings.size()) {
+                // A placeholder for a descriptor the plan could not follow: nothing to bind.
                 reason = "unknown_binding";
+                for (const u32 binding : variant->bindings) {
+                    if (std::ranges::none_of(layout, [&](const auto& b) { return b.binding == binding; })) {
+                        reason += "_" + std::to_string(binding);
+                    }
+                }
             } else {
+                MakeBindingsDense(translation.spirv, variant->bindings);
+                for (auto& entry : layout) {
+                    entry.binding = DenseBinding(variant->bindings, entry.binding);
+                }
                 auto built = std::make_unique<V2ComputePipeline>(instance, scheduler, desc_heap,
                                                                  profile);
                 if (built->Build(translation.spirv, layout)) {
@@ -652,6 +780,7 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
         add_buffer(UserDataBinding, {stream.Handle(), offset, words.size_bytes()});
     }
 
+    std::vector<std::pair<size_t, std::array<u32, 8>>> table_sharps; ///< plan index, V# words
     u32 buffer_ordinal = 0;
     for (const auto& resource : variant->plan.resources) {
         const u32 ordinal = resource.kind == Kind::Buffer ? buffer_ordinal++ : 0;
@@ -693,6 +822,9 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
                 return refuse("buffer_mismatch");
             }
             add_buffer(resource.slot, *writes[match].pBufferInfo);
+            if (resource.kind == Kind::Buffer && !variant->tables.empty()) {
+                table_sharps.emplace_back(&resource - variant->plan.resources.data(), dwords);
+            }
             if (resource.kind == Kind::Buffer) {
                 bound.push_data.AddOffset(
                     Shader::AbiV2::BufferOffsetIndex(Shader::AbiV2::StageSlotCompute, ordinal),
@@ -757,34 +889,41 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
         }
     }
 
-    // Constant tables (S_LOAD through a user-data pointer): one snapshot per pointer, long
-    // enough for the furthest read, taken now as the old SRT walker's.
-    for (const auto& resource : variant->plan.resources) {
-        if (resource.kind != Kind::Constant) {
-            continue;
-        }
-        const u32 binding = ConstantBinding(resource.root);
-        if (!variant->Declares(binding) ||
-            std::ranges::any_of(bound.writes, [&](const auto& w) { return w.dstBinding == binding; })) {
-            continue;
-        }
-        u32 size = 0;
-        for (const auto& other : variant->plan.resources) {
-            if (other.kind == Kind::Constant && other.root == resource.root) {
-                size = std::max(size, (other.offset + other.dwords * u32(sizeof(u32)) + 3u) & ~3u);
-            }
-        }
+    // Tables behind a user-data pointer: one snapshot per pointer, taken now as the old SRT
+    // walker's.
+    for (const auto& table : variant->tables) {
         VAddr address = 0;
-        if (resource.root + 1 < flat.size()) {
-            address = (u64(flat[resource.root]) | (u64(flat[resource.root + 1]) << 32)) & AddressMask;
+        if (table.root + 1 < flat.size()) {
+            address = (u64(flat[table.root]) | (u64(flat[table.root + 1]) << 32)) & AddressMask;
         }
-        const auto [mapped, offset] = stream.Map(size, alignment);
+        const auto [mapped, offset] = stream.Map(table.bytes, alignment);
         if (mapped == nullptr) {
             return refuse("stream_full");
         }
-        ReadGuest(address, {reinterpret_cast<u32*>(mapped), size / sizeof(u32)});
+        const std::span<u32> words{reinterpret_cast<u32*>(mapped), table.bytes / sizeof(u32)};
+        ReadGuest(address, words);
+        // The V# words the bindings above were matched with, should the game have rewritten the
+        // table since: a buffer is never read with another one's stride.
+        for (const auto& [slot, dwords] : table_sharps) {
+            const auto& resource = variant->plan.resources[slot];
+            for (u32 i = 0; i < resource.dwords; ++i) {
+                const auto& source = resource.sources[i];
+                if (source.table && source.root == table.root) {
+                    words[source.offset / sizeof(u32)] = dwords[i];
+                }
+            }
+        }
         stream.Commit();
-        add_buffer(binding, {stream.Handle(), offset, size});
+        const vk::DescriptorBufferInfo snapshot{stream.Handle(), offset, table.bytes};
+        if (variant->Declares(ConstantBinding(table.root))) {
+            add_buffer(ConstantBinding(table.root), snapshot);
+        }
+        for (const auto& resource : variant->plan.resources) {
+            if (resource.kind == Kind::Constant && resource.root == table.root &&
+                variant->Declares(resource.slot)) {
+                add_buffer(resource.slot, snapshot);
+            }
+        }
     }
     if (bound.writes.size() != variant->bindings.size()) {
         return refuse("unbound_binding");
@@ -795,6 +934,7 @@ ShaderV2Compute::Bound* ShaderV2Compute::Prepare(const ComputePipeline& old_pipe
         } else {
             bound.writes[i].pBufferInfo = &bound.buffer_infos[refs[i].index];
         }
+        bound.writes[i].dstBinding = DenseBinding(variant->bindings, bound.writes[i].dstBinding);
     }
     ShaderV2::NoteBound(ShaderV2::Stage::Compute);
     return &bound;

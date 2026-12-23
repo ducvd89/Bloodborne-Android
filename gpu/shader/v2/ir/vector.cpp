@@ -405,7 +405,15 @@ void Emitter::TranslateVector(const GcnV2::Inst& inst) {
         const u32 old = ReadOperand(inst.dst[0], Type::B32);
         const u32 value = ReadSrc(inst, 0, Type::B32);
         const u32 lane = ReadSrc(inst, 1, Type::B32);
-        write_raw(Emit(Op::WriteLane, Type::B32, false, {old, value, lane}));
+        // bbport (not upstream's): the instruction ignores EXEC. WriteDst would keep the old value
+        // of an inactive lane in a divergent block and lose SGPRs spilled to its lanes
+        // (Bloodborne cs 4ca76892); such a block never defers its selects (rename.cpp).
+        const u32 written = Emit(Op::WriteLane, Type::B32, false, {old, value, lane});
+        if (inst.dst[0].field == OperandField::VectorGPR) {
+            DefineVar(VariableId(VarKind::Vgpr, inst.dst[0].code), written);
+        } else {
+            write_raw(written);
+        }
         return;
     }
     if (name == "V_CNDMASK_B32") {
