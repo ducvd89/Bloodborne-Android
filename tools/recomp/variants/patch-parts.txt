@@ -813,7 +813,7 @@ group part:model_lod=1 excl=model_lod
 w 1d6fc09 b90100000090
 
 group part:model_lod=2 excl=model_lod
-w 1d6fc09 b90200000090
+w 1d6fc09 8b0831c0be0200000085c90f4fc689c6662e0f1f840000000000
 
 group part:res-scene
 w 51289f8 80020000

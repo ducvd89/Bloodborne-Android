@@ -77,8 +77,9 @@ def intel_tonemap_fix(env=os.environ, cpuinfo='/proc/cpuinfo'):
     forced=env.get('BB_INTEL_TONEMAP_FIX')
     return forced=='1' if forced in ('0','1') else intel_cpu(cpuinfo)
 
-# model_lod: -2 highest, 0 the game's, 1 lower, 2 lowest.
-MODEL_LOD={'-2':'Model LOD -2 (Highest)','1':'Model LOD 1 (Lower)','2':'Model LOD 2 (Lowest)'}
+# model_lod: -2 highest, 0 the game's, 1 lower, 2 lowest. 2 leaves what the game draws at full detail (near
+# models) alone: 'Model LOD 2 (Lowest)' also draws the ground underfoot from its far model, higher than its collision.
+MODEL_LOD={'-2':'Model LOD -2 (Highest)','1':'Model LOD 1 (Lower)','2':'Model LOD 2 (Lowest), near models kept'}
 
 
 DEBUG_MENU='Restore Debug Menu (READ NOTES)'
