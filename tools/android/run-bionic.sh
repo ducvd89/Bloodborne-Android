@@ -523,10 +523,11 @@ if [ "${1:-game}" = game ]; then
         if [ "${BB_ONLINE:-0}" = 1 ]; then
             # Online play: cheats off (the app's Cheats menu shows "Off while playing online"); the player's choice stays in
             # bbport.ini and applies again at the next offline start.
-            printf '00\n' > "$BB_CHEATS_FILE"
+            printf '000\n' > "$BB_CHEATS_FILE"
         else
-            printf '%s%s\n' "$([ "$(setting cheat_health)" = 1 ] && echo 1 || echo 0)" \
-                "$([ "$(setting cheat_items)" = 1 ] && echo 1 || echo 0)" > "$BB_CHEATS_FILE"
+            printf '%s%s%s\n' "$([ "$(setting cheat_health)" = 1 ] && echo 1 || echo 0)" \
+                "$([ "$(setting cheat_items)" = 1 ] && echo 1 || echo 0)" \
+                "$([ "$(setting cheat_keep_echoes)" = 1 ] && echo 1 || echo 0)" > "$BB_CHEATS_FILE"
         fi
     fi
 fi

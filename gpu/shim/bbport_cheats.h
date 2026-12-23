@@ -9,6 +9,8 @@ namespace BbCheats {
 void SetImage(unsigned char* image);
 /// The switch (bbgpu_cheat_health, from probe.c's cheat_poller).
 void SetHealth(bool on);
+/// The switch (bbgpu_cheat_keep_echoes, from probe.c's cheat_poller).
+void SetKeepEchoes(bool on);
 /// Once a frame, on the game's main loop thread (BbFrameRate's FrameStep): the refill when on.
 void OnFrame();
 } // namespace BbCheats

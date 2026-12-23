@@ -213,19 +213,21 @@ final class OnlineSettings {
 
     // ---- cheats ----
 
-    /** Writes cheats.state (the running game follows it): "00" while the game plays or will play online, else the
+    /** Writes cheats.state (the running game follows it): "000" while the game plays or will play online, else the
      *  player's choice from bbport.ini, unless the running game started online (its cheats stay off until a restart
      *  starts it offline; run-bionic.sh writes the file at every start). */
     void syncCheatState(File base) {
         try {
             File state=new File(base,"cheats.state");
-            if (playingOnline() || launchedOnline()) { SafeWrite.write(state,"00\n"); return; }
-            String health="0", items="0";
+            if (playingOnline() || launchedOnline()) { SafeWrite.write(state,"000\n"); return; }
+            String health="0", items="0", keepEchoes="0";
             for (String line:SafeWrite.readLines(new File(base,"bbport.ini"))) {
                 if (line.startsWith("cheat_health=")) health=line.substring(13).trim();
                 else if (line.startsWith("cheat_items=")) items=line.substring(12).trim();
+                else if (line.startsWith("cheat_keep_echoes=")) keepEchoes=line.substring(18).trim();
             }
-            SafeWrite.write(state,("1".equals(health) ? "1" : "0")+("1".equals(items) ? "1" : "0")+"\n");
+            SafeWrite.write(state,("1".equals(health) ? "1" : "0")+("1".equals(items) ? "1" : "0")
+                +("1".equals(keepEchoes) ? "1" : "0")+"\n");
         } catch (IOException e) { android.util.Log.w("Bloodborne","cheats.state: "+e); }
     }
 

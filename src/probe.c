@@ -678,11 +678,11 @@ static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t 
 #ifndef _WIN32
 /* bbport: live cheats (the Android app's Cheats menu). The cheat hooks (patch part cheats.bin,
  * build_thor_patch_parts.py) test flag bytes in the unused end of the data segment's last page;
- * BB_CHEATS_FILE holds them as digits ("10": infinite health on, items off). The file is read a
+ * BB_CHEATS_FILE holds them as digits ("100": infinite health on, items off, keep echoes off). The file is read a
  * few times a second and the bytes follow it: the cheats switch while the game runs. A game started
  * online (BB_ONLINE=1) has them forced off for the whole session: the flags are zeroed once and the
  * file is never read, so nothing turns them on until the game restarts offline. */
-enum { CheatFlags = 0x56d3f00, CheatCount = 2 };
+enum { CheatFlags = 0x56d3f00, CheatCount = 3 };
 /* Infinite health (issue #247): cheats.bin's health hook refills every player-class character, the
  * human NPCs and hunters too. Its cave is compiled into every libbbaot.so, so it stays as it is with
  * its flag at 0, and the frame rate hooks refill the local player only (gpu/shim/bbport_cheats.cpp).
@@ -702,10 +702,14 @@ static void *cheat_poller(void *arg) {
         if (strcmp(now, last) != 0) {
             for (int i = 0; i < CheatCount; ++i)
                 __atomic_store_n(image + CheatFlags + i, (unsigned char)(now[i] == '1' && !(i == 0 && health_by_frame)), __ATOMIC_RELAXED);
-            if (health_by_frame) bbgpu_cheat_health(now[0] == '1');
-            printf("Cheats: infinite health %s, infinite items %s\n",
+            if (health_by_frame) {
+                bbgpu_cheat_health(now[0] == '1');
+                bbgpu_cheat_keep_echoes(now[2] == '1');
+            }
+            printf("Cheats: infinite health %s, infinite items %s, keep echoes %s\n",
                    now[0] != '1' ? "off" : health_by_frame ? "on (the player only)" : "on (every character: no frame hooks)",
-                   now[1] == '1' ? "on" : "off");
+                   now[1] == '1' ? "on" : "off",
+                   now[2] != '1' ? "off" : health_by_frame ? "on" : "on (needs frame hooks)");
             fflush(stdout);
             memcpy(last, now, sizeof(last));
         }

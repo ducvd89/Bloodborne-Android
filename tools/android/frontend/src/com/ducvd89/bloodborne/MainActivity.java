@@ -513,6 +513,7 @@ public final class MainActivity extends Activity {
         java.util.List<String> cheats=new java.util.ArrayList<>();
         if ("1".equals(setting("cheat_health"))) cheats.add("infinite health");
         if ("1".equals(setting("cheat_items"))) cheats.add("infinite items");
+        if ("1".equals(setting("cheat_keep_echoes"))) cheats.add("keep echoes");
         setDetail(cheatsItem,online.playingOnline() ? "Off while playing online" : cheats.isEmpty() ? "Off" : String.join(" · ",cheats));
         setDetail(onlineItem,onlineDetail());
         {
