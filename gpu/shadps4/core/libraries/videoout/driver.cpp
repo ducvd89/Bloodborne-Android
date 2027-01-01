@@ -406,7 +406,9 @@ static void PrintMemory() {
 
 /// bbport: where the memory goes, every ~10 s with BB_FRAME_STATS (phase 1 of the unified memory plan):
 /// Vulkan images, arena residency (VRAM/arena blocks), staging pool, direct memory chunks, and the
-/// kernel's own count for the process (/proc/self/smaps_rollup: one small file, no per-mapping walk).
+/// kernel's own count for the process. From /proc/self/status: counters the kernel keeps. Pss, shared and private dirty
+/// need /proc/self/smaps_rollup, which walks every page (4 GB on the Thor: 110 ms) holding the process's memory map, and every
+/// mprotect of the game waits for it: one frame of 90 to 145 ms every 10 s. Only with BB_MEMORY_PSS=1.
 static void PrintMemorySplit() {
     using Clock = std::chrono::steady_clock;
     static Clock::time_point last{};
@@ -419,8 +421,8 @@ static void PrintMemorySplit() {
         // bbport: the process's memory mappings against the kernel's limit (vm.max_map_count). At the
         // limit every mmap fails: the driver's own (vkQueueSubmit -> VK_ERROR_MEMORY_MAP_FAILED, seen
         // with unified memory on the Thor) and the game's. Page protections split mappings.
-        unsigned long long maps = 0, limit = 0;
-        if (FILE* file = std::fopen("/proc/self/maps", "r")) {
+        unsigned long long maps = BbUma::Maps::Estimate(), limit = 0; // counted every 2 s on a thread of its own
+        if (FILE* file = maps ? nullptr : std::fopen("/proc/self/maps", "r")) {
             char chunk[65536];
             size_t n;
             while ((n = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
@@ -440,38 +442,51 @@ static void PrintMemorySplit() {
                     uma_cap.c_str(),
                     limit && maps * 10 > limit * 9 ? " -- NEAR THE LIMIT: mmap will start failing" : "");
     }
-    unsigned long long rss = 0, pss = 0, anon = 0, shared = 0, priv_dirty = 0, swap = 0;
-    if (FILE* file = std::fopen("/proc/self/smaps_rollup", "r")) {
-        char line[160];
-        unsigned long long kib;
+    unsigned long long rss = 0, anon = 0, file_pages = 0, shmem = 0, swap = 0, kib;
+    char line[160];
+    if (FILE* file = std::fopen("/proc/self/status", "r")) {
         while (std::fgets(line, sizeof(line), file)) {
-            if (std::sscanf(line, "Rss: %llu", &kib) == 1) {
+            if (std::sscanf(line, "VmRSS: %llu", &kib) == 1) {
                 rss = kib;
-            } else if (std::sscanf(line, "Pss: %llu", &kib) == 1) {
-                pss = kib;
-            } else if (std::sscanf(line, "Anonymous: %llu", &kib) == 1) {
+            } else if (std::sscanf(line, "RssAnon: %llu", &kib) == 1) {
                 anon = kib;
-            } else if (std::sscanf(line, "Shared_Dirty: %llu", &kib) == 1) {
-                shared += kib;
-            } else if (std::sscanf(line, "Shared_Clean: %llu", &kib) == 1) {
-                shared += kib;
-            } else if (std::sscanf(line, "Private_Dirty: %llu", &kib) == 1) {
-                priv_dirty = kib;
-            } else if (std::sscanf(line, "Swap: %llu", &kib) == 1) {
+            } else if (std::sscanf(line, "RssFile: %llu", &kib) == 1) {
+                file_pages = kib;
+            } else if (std::sscanf(line, "RssShmem: %llu", &kib) == 1) {
+                shmem = kib;
+            } else if (std::sscanf(line, "VmSwap: %llu", &kib) == 1) {
                 swap = kib;
             }
         }
         std::fclose(file);
     }
+    std::string detail;
+    static const bool want_pss = EmulatorSettingsImpl::Flag("BB_MEMORY_PSS", false);
+    if (FILE* file = want_pss ? std::fopen("/proc/self/smaps_rollup", "r") : nullptr) {
+        unsigned long long pss = 0, shared = 0, priv_dirty = 0;
+        while (std::fgets(line, sizeof(line), file)) {
+            if (std::sscanf(line, "Pss: %llu", &kib) == 1) {
+                pss = kib;
+            } else if (std::sscanf(line, "Shared_Dirty: %llu", &kib) == 1 ||
+                       std::sscanf(line, "Shared_Clean: %llu", &kib) == 1) {
+                shared += kib;
+            } else if (std::sscanf(line, "Private_Dirty: %llu", &kib) == 1) {
+                priv_dirty = kib;
+            }
+        }
+        std::fclose(file);
+        detail = fmt::format("; Pss {} MiB, shared {} MiB, private dirty {} MiB (BB_MEMORY_PSS: reading it "
+                             "holds the game up)", pss >> 10, shared >> 10, priv_dirty >> 10);
+    }
     std::printf("Memory split: images %llu MiB, arena residency %llu MiB, staging %llu MiB, direct "
-                "memory chunks %llu MiB%s; process Rss %llu MiB, Pss %llu MiB, anon %llu MiB, shared "
-                "%llu MiB, private dirty %llu MiB, swap %llu MiB\n",
+                "memory chunks %llu MiB%s; process Rss %llu MiB: anon %llu MiB, file %llu MiB, shmem "
+                "%llu MiB; swap %llu MiB%s\n",
                 (unsigned long long)(BbStats::vk_image_bytes.load() >> 20),
                 (unsigned long long)(BbStats::residency_alloc_bytes.load() >> 20),
                 (unsigned long long)(BbStats::staging_bytes.load() >> 20),
                 (unsigned long long)(BbGuestMemory::ChunkBytes() >> 20),
-                BbGuestMemory::Unified() ? " (unified: shared with the GPU)" : "", rss >> 10, pss >> 10,
-                anon >> 10, shared >> 10, priv_dirty >> 10, swap >> 10);
+                BbGuestMemory::Unified() ? " (unified: shared with the GPU)" : "", rss >> 10, anon >> 10,
+                file_pages >> 10, shmem >> 10, swap >> 10, detail.c_str());
     {
         const auto mib = [](const std::atomic<std::uint64_t>& v) {
             return (unsigned long long)(v.load(std::memory_order_relaxed) >> 20);
