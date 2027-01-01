@@ -36,6 +36,10 @@ public:
     }
     /// This frame's object motion image (after RecordMotion), for the debug view; or null.
     vk::ImageView ObjectMotionView() const noexcept;
+    /// The draws' own vectors the last RecordMotion used (layout General), or null: it had none.
+    vk::ImageView ObjectMotionUsed() const noexcept {
+        return object_used;
+    }
     vk::Image ObjectMotionImage(u32 width, u32 height) const noexcept;
 
     void SetJitter(std::array<float, 2> value) noexcept {
@@ -129,6 +133,7 @@ private:
     vk::UniquePipeline motion_pipeline;
 
     ObjectMotion* object_motion = nullptr;
+    vk::ImageView object_used{};
     Camera current, previous;
     bool frame_has_camera = false;
     /// bbport: the camera of the G-buffer pass in progress (OnConstants), committed as the frame's

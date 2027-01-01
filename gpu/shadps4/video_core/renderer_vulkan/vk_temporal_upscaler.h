@@ -185,6 +185,10 @@ private:
     void CreatePipelines();
     /// Records the reactive mask pass; false when there is no snapshot this frame.
     bool RecordReactive(vk::ImageView color_view);
+    /// bbport: marks where last frame had something nearer that is gone now (scene_moved.comp,
+    /// BB_SCENE_MOVED=0: off), together with the reactive mask when `effects`: FSR 3.1 and GSR 2
+    /// take no history there. After the motion pass and a camera cut's reset. False: not used.
+    bool RecordMoved(vk::ImageView depth_view, bool effects);
     /// FSR 4 is selected, possible in this session (not BB_RENDER_RES) and has not failed.
     [[nodiscard]] bool UseExternalUpscaler() const;
     /// bbport: DLSS selected and the bridge is ready (NVIDIA RTX, gpu/dlss_bridge).
@@ -199,8 +203,9 @@ private:
     /// bbport: Snapdragon GSR 2 selected and not failed (vk_gsr2).
     [[nodiscard]] bool UseGsr2() const;
     /// Records GSR 2 into output_image (General); false (and FSR 3.1 takes over) if it cannot run.
+    /// `moved`: RecordMoved's image, or null.
     bool RecordGsr2(vk::CommandBuffer cmdbuf, vk::ImageView color, vk::ImageView depth, u32 w, u32 h,
-                    u32 ow, u32 oh);
+                    u32 ow, u32 oh, vk::ImageView moved);
     void RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color, vk::ImageView depth);
     /// Sharpness above 1 for FSR 3/4 (their RCAS stops at 1; for GSR 2, which has none, all of it): one more RCAS pass over the target
     /// (output_image, or the 8-bit UI image with ldr) in General layout after the upscaler.
@@ -322,6 +327,16 @@ private:
     vk::UniqueDescriptorSetLayout reactive_desc_layout;
     vk::UniquePipelineLayout reactive_pipeline_layout;
     vk::UniquePipeline reactive_pipeline;
+    VideoCore::UniqueImage moved_image; ///< R8 (RecordMoved)
+    vk::UniqueImageView moved_view;
+    std::array<VideoCore::UniqueImage, 2> distance_images; ///< view distances, this frame's and the last
+    std::array<vk::UniqueImageView, 2> distance_views;
+    u32 distance_next = 0;       ///< the one written this frame
+    bool distance_valid = false; ///< the other one holds a frame
+    std::array<float, 2> distance_jitter{}; ///< that frame's jitter
+    vk::UniqueDescriptorSetLayout moved_desc_layout;
+    vk::UniquePipelineLayout moved_pipeline_layout;
+    vk::UniquePipeline moved_pipeline;
     vk::UniqueDescriptorSetLayout merge_desc_layout;
     vk::UniquePipelineLayout merge_pipeline_layout;
     vk::UniquePipeline merge_pipeline;

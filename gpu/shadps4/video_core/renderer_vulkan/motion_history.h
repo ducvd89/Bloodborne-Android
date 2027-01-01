@@ -50,6 +50,11 @@ inline BufferRole ClassifyBuffer(uint32_t size) {
     return size >= 96 && size % 48 == 0 ? BufferRole::SmallSkeleton : BufferRole::Other;
 }
 
+// The model constants start with the model's world matrix (3x4 rows, the place in column 3); most of the rest follows the
+// camera. What hangs on a character (hat, head, a blade) has bones that never change and moves by this matrix alone.
+// Seen on the device: of about 630 gated draws it changed for 9 to 13 a frame, the palette for none.
+constexpr uint32_t ModelConstantsSize = 416, WorldMatrixSize = 48;
+
 // Scanning and hashing the index list of every stored draw each frame took ~10% of the GPU
 // thread. Static meshes keep their index buffers, so a result is reused and fully verified
 // again every `Revalidate` frames. A stale result only costs camera-quality vectors: the
@@ -266,6 +271,10 @@ struct Anchor {
     float x{}, y{}, z{};
     bool valid{};
     static constexpr float MaxStep = 0.5f;
+    /// The first bone is placed in its model: with the model's own place (its world matrix).
+    Anchor In(const float* world) const {
+        return world ? Anchor{x + world[3], y + world[7], z + world[11], true} : *this;
+    }
     bool Near(const Anchor& other) const {
         if (!valid || !other.valid) {
             return true;

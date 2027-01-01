@@ -140,6 +140,60 @@ The previous frame's matrices are not there; the port keeps them itself.
 - Missing: motion of animated objects (characters, cloth, foliage), reactive/transparency
   masks for particles and fog, render-resolution scaling, frame generation.
 
+## Trails behind things that move by themselves
+
+Where a draw has no motion vectors of its own, the upscaler gets the camera's. Where such a thing has just been, the history
+still holds it: a trail. `scene_moved.comp` (from the Metaphor port) keeps each frame's view distances and marks the points
+where all four of last frame's samples around them were nearer than what is there now. GSR 2 takes no history there (its depth
+clip), FSR 3.1 gets it as its reactive mask, together with the mask of the particles. TAA compares depths itself; FSR 4 and
+DLSS take no such mask. `BB_SCENE_MOVED=0`: off.
+
+On the scaled presets a camera cut now also starts without history, as it already did at native size (`RunScaled`).
+
+**A point with a vector of its own goes its own way.** The distance expected last frame is worked out for a point that stands
+still. The player runs ahead of a camera that follows, always as far from it, so above about 0.2 units a frame the first version
+marked the whole figure, every frame: smeared while it ran, clear about 30 frames after it stopped. Where a draw gave the vector
+(object motion), the distance now counts as well.
+
+**Outlines.** `gsr2_convert.comp` takes the vector of the nearest surface in the 3x3 points around a pixel. With the pixel's own,
+the edge of a hat or a thin sword took its history by the ground behind it, which stands still, and smeared even as the
+character only breathed. Points right beside something nearer are not marked until it has gone on, or the outline is left with
+one frame's samples.
+
+`tests/run_scene_moved.sh` runs the real shaders on a GPU over a made-up scene: what the moving box uncovers is marked (beside
+its outline a frame later) and nothing else. Colour error of GSR 2 there, 320x180 to 640x360:
+
+| | without the guard | now |
+|---|---|---|
+| trail, camera still | 0.014 | 0.010 |
+| trail, camera moving | 0.012 | 0.009 |
+| figure the camera follows, 0.35 units a frame | 0.006 | 0.006 (the first version: whole figure marked) |
+
+Not in the test, measured once with it: around a blade 3 points wide that sways 0.15 points a frame, 0.050 with the pixel's own
+vector, 0.021 with the nearest, 0.019 when it stands still. That needs the blade to have vectors: without them 0.052 stays.
+Not helped: a trail over something at the same distance. **The cost in the game is not measured.**
+
+**Hats, heads and weapons had no vectors** (seen on the device, 2027-01-01). Pieces that hang on a character are drawn with a
+small bone palette, and such draws only get vectors while something of theirs changes. Only the palette was looked at; theirs
+never changes, the model's world matrix (the first 48 bytes of the 416-byte model constants) does: of about 630 such draws a
+frame for 9 to 13, the palette for none. Both are compared now (`motion_history.h`). Before, 0 of a hat's 505 pixels had a
+vector of their own; after, hat, head and blade are covered and move with the body.
+
+**Steady history in GSR 2** (`BB_GSR2_STEADY=0`: upstream's). While the camera moves, upstream's weight of the history left brick
+joints and fence bars stepping with the jitter. Replayed from ten recorded frames of the game (960x540 to 1920x1080, a camera
+moving slowly), against all ten laid over each other with the camera's own motion:
+
+| | jiggle before | now | error before | now |
+|---|---|---|---|---|
+| bricks near | 0.0027 | 0.0016 | 0.0059 | 0.0051 |
+| bricks far | 0.0182 | 0.0123 | 0.0391 | 0.0268 |
+| stone wall | 0.0067 | 0.0045 | 0.0107 | 0.0086 |
+| iron fence | 0.0063 | 0.0056 | 0.0165 | 0.0168 |
+
+The fence gains least: its bars are one or two points wide and their twisted pattern is already broken up in the small picture.
+In the made-up scene above the trail with the camera still also goes from 0.024 to 0.010. Not helped: motion above about 48
+output points a frame.
+
 ## 2026-10-01: FSR 4 при выводе 1440p/2160p не работал (мерцание и дрожание)
 
 Видео `video_2026-10-01_03-58-59.mp4` (вывод 3840x2160, FSR 4 Performance): мерцание и дрожание

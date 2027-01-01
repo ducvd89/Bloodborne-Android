@@ -1814,8 +1814,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16 ? 2u : 4u;
         const VAddr index_address = is_indexed
             ? regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size : 0;
-        // Without a character-size skeleton the draw is gated on its bone palette changing
-        // since last frame (model constants follow the camera, the palette does not). The
+        // Without a character-size skeleton the draw is gated on its bone palette or its world matrix
+        // changing since last frame (the rest of the model constants follows the camera). The
         // check comes first: most gated draws are static world pieces with long index lists.
         static const bool all_motion = [] {
             const char* value = std::getenv("BB_OBJECT_MOTION_ALL");
@@ -1831,6 +1831,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         const u32 instances = regs.num_instances.NumInstances();
         bool gated = !all_motion;
         u64 palette = 0, instance_data = 0;
+        const float* world = nullptr;
         Motion::Anchor anchor{};
         for (const auto& resource : vs.buffers) {
             if (resource.IsSpecial()) continue;
@@ -1838,8 +1839,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             const u32 size = buffer.GetSize();
             if (!buffer.Valid() || buffer.GetStride() != 16) continue;
             const auto role = Motion::ClassifyBuffer(size);
-            if (role == Motion::BufferRole::Other) continue;
             const VAddr address = buffer.base_address;
+            if (size == Motion::ModelConstantsSize && memory->IsValidGpuMapping(address, 0) &&
+                memory->ClampRangeSize(address, Motion::WorldMatrixSize) == Motion::WorldMatrixSize) {
+                world = reinterpret_cast<const float*>(address);
+            }
+            if (role == Motion::BufferRole::Other) continue;
             if (!memory->IsValidGpuMapping(address, 0) ||
                 memory->ClampRangeSize(address, size) != size) {
                 gated &= role != Motion::BufferRole::Skeleton;
@@ -1861,6 +1866,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             } else if (gated) {
                 palette = XXH3_64bits_withSeed(data, size, palette);
             }
+        }
+        if (gated && world) {
+            palette = XXH3_64bits_withSeed(world, Motion::WorldMatrixSize, palette);
+            anchor = anchor.In(world);
         }
         push_data.motion_param = 0;
         if (!gated || object_motion->Moving({.shader = vs.pgm_hash,

@@ -32,6 +32,9 @@ public:
         std::array<float, 2> jitter; ///< FSR's convention: pixels, the projection's shift
         float vertical_fov;          ///< radians
         bool camera_still, reset;
+        /// Where last frame's picture does not belong (scene_moved.comp; R8, render size, General,
+        /// sampled): no history there. Null: not used.
+        vk::ImageView moved{};
     };
 
     /// Records both passes into `frame.cmdbuf`; the output stays in General. False when the

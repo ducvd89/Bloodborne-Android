@@ -16,7 +16,8 @@
 //    static clipToPrevClip reconstruction and the velocity decode are gone;
 //  - the depth gathers are scaled by the depth texture's own size and clamped to the scene's
 //    render size (the game's targets can be a few pixels larger than the scene);
-//  - bounds check for the dispatch's edge groups.
+//  - bounds check for the dispatch's edge groups;
+//  - no history either where last frame had something nearer that is gone (scene_moved.comp).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -25,6 +26,8 @@ layout(binding = 1) uniform sampler2D InputDepth;
 layout(binding = 2) uniform sampler2D InputMotion;
 layout(binding = 3, rgba16f) uniform writeonly image2D MotionDepthClipAlphaBuffer;
 layout(binding = 4, r32ui) uniform writeonly uimage2D YCoCgColor;
+// bbport: where last frame does not belong (scene_moved.comp); the motion image when unused.
+layout(binding = 5) uniform sampler2D InputMoved;
 
 layout(push_constant) uniform Params
 {
@@ -38,6 +41,7 @@ layout(push_constant) uniform Params
     float minLerpContribution;
     uint  bSameCamera;
     uint  reset;
+    uint  useMoved;
 } params;
 
 void main()
@@ -80,8 +84,22 @@ void main()
         depthclip = clamp(1.0f - Wdepth*0.25, 0.0, 1.0);
     }
 
+    // bbport: the upscale pass takes less history by this same value.
+    if (params.useMoved != 0u) depthclip = max(depthclip, texelFetch(InputMoved, InputPos, 0).x);
+
     // Render pixels, previous - current  ->  clip units (2 per render size), current - previous.
-    vec2 motion = -texelFetch(InputMotion, InputPos, 0).xy * 2.0 * params.renderSizeRcp;
+    // bbport: the vector of the nearest surface around the pixel, so that an outline moves with its figure and not with the
+    // ground behind it (the other upscalers do the same).
+    ivec2 nearest = InputPos;
+    float nearestDepth = 2.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            ivec2 at = clamp(InputPos + ivec2(x, y), ivec2(0), ivec2(params.renderSize) - 1);
+            float d = texelFetch(InputDepth, at, 0).x;
+            if (d < nearestDepth) { nearestDepth = d; nearest = at; }
+        }
+    vec2 motion = -texelFetch(InputMotion, nearest, 0).xy * 2.0 * params.renderSizeRcp;
 
     ////////////compute luma
     vec3 Colorrgb = texelFetch(InputColor, InputPos, 0).xyz;

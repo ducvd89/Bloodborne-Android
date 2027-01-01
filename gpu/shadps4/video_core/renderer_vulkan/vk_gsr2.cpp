@@ -33,7 +33,9 @@ struct Params {
     float min_lerp_contribution;
     u32 same_camera;
     u32 reset;
-    u32 history_filter; ///< gsr2_upscale.comp only: 1 = Catmull-Rom history, 0 = bilinear
+    /// gsr2_upscale.comp: 1 = Catmull-Rom history, 0 = bilinear; gsr2_convert.comp: 1 = the `moved`
+    /// image is there.
+    u32 history_filter;
 };
 static_assert(sizeof(Params) == 64);
 
@@ -85,6 +87,11 @@ struct GsrUpscaler::Impl {
         const char* env = std::getenv("BB_GSR2_HISTORY");
         return !(env && (std::strcmp(env, "bilinear") == 0 || std::strcmp(env, "0") == 0));
     }();
+    // BB_GSR2_STEADY=0: upstream's weight of the history (gsr2_upscale.comp: brick joints and fences step while moving).
+    const bool steady = [] {
+        const char* env = std::getenv("BB_GSR2_STEADY");
+        return !(env && env[0] == '0');
+    }();
     vk::UniqueQueryPool pool;
     double period_ns = 1.0;
     u64 frames = 0;
@@ -110,8 +117,8 @@ struct GsrUpscaler::Impl {
             return false;
         }
         const auto make_layout = [&](u32 samplers, u32 storages, vk::UniqueDescriptorSetLayout& layout,
-                                     vk::UniquePipelineLayout& pipeline_layout) {
-            std::array<vk::DescriptorSetLayoutBinding, 5> bindings{};
+                                     vk::UniquePipelineLayout& pipeline_layout, bool moved_sampler) {
+            std::array<vk::DescriptorSetLayoutBinding, 6> bindings{};
             for (u32 i = 0; i < samplers + storages; ++i) {
                 bindings[i] = {.binding = i,
                                .descriptorType = i < samplers
@@ -120,9 +127,18 @@ struct GsrUpscaler::Impl {
                                .descriptorCount = 1,
                                .stageFlags = vk::ShaderStageFlagBits::eCompute};
             }
+            // The convert pass's `moved` sampler stands after its storage images.
+            u32 count = samplers + storages;
+            if (moved_sampler) {
+                bindings[count] = {.binding = count,
+                                   .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                   .descriptorCount = 1,
+                                   .stageFlags = vk::ShaderStageFlagBits::eCompute};
+                ++count;
+            }
             layout = Check(device.createDescriptorSetLayoutUnique({
                 .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
-                .bindingCount = samplers + storages,
+                .bindingCount = count,
                 .pBindings = bindings.data(),
             }));
             const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, sizeof(Params)};
@@ -133,8 +149,8 @@ struct GsrUpscaler::Impl {
                 .pPushConstantRanges = &push,
             }));
         };
-        make_layout(3, 2, convert_layout, convert_pipeline_layout);
-        make_layout(3, 2, upscale_layout, upscale_pipeline_layout);
+        make_layout(3, 2, convert_layout, convert_pipeline_layout, true);
+        make_layout(3, 2, upscale_layout, upscale_pipeline_layout, false);
         const auto sampler = [&](vk::Filter filter) {
             return Check(device.createSamplerUnique({
                 .magFilter = filter, .minFilter = filter,
@@ -350,7 +366,6 @@ struct GsrUpscaler::Impl {
         params.min_lerp_contribution = min_lerp;
         params.same_camera = frame.camera_still || force_nine_tap ? 1u : 0u;
         params.reset = clear ? 1u : 0u;
-        params.history_filter = history_catmull_rom ? 1u : 0u;
 
         const auto image = [](vk::Sampler sampler, vk::ImageView view) {
             return vk::DescriptorImageInfo{.sampler = sampler, .imageView = view,
@@ -364,13 +379,15 @@ struct GsrUpscaler::Impl {
         constexpr auto storage = vk::DescriptorType::eStorageImage;
 
         {
-            const std::array<vk::DescriptorImageInfo, 5> infos{
+            const std::array<vk::DescriptorImageInfo, 6> infos{
                 image(*nearest, frame.color), image(*nearest, frame.depth),
-                image(*nearest, frame.motion), image({}, *mdc_view), image({}, *ycocg_view)};
-            const std::array<vk::WriteDescriptorSet, 5> writes{
+                image(*nearest, frame.motion), image({}, *mdc_view), image({}, *ycocg_view),
+                image(*nearest, frame.moved ? frame.moved : frame.motion)};
+            const std::array<vk::WriteDescriptorSet, 6> writes{
                 write(0, sampled, &infos[0]), write(1, sampled, &infos[1]),
                 write(2, sampled, &infos[2]), write(3, storage, &infos[3]),
-                write(4, storage, &infos[4])};
+                write(4, storage, &infos[4]), write(5, sampled, &infos[5])};
+            params.history_filter = frame.moved ? 1u : 0u; // (useMoved to convert)
             cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *convert_pipeline);
             cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *convert_pipeline_layout, 0,
                                      writes);
@@ -388,6 +405,7 @@ struct GsrUpscaler::Impl {
             .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
         };
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &converted});
+        params.history_filter = (history_catmull_rom ? 1u : 0u) | (steady ? 2u : 0u);
         {
             const std::array<vk::DescriptorImageInfo, 5> infos{
                 image(*linear, *history_view[previous]), image(*linear, *mdc_view),

@@ -98,6 +98,12 @@ int main() {
     assert(!moved_same_palette.Moving(weapon, 8, {9, 0, 0, true})); // jumped: another object
     moved_same_palette.NextFrame();
     assert(!moved_same_palette.Moving(weapon, 8, {9, 0, 0, false})); // no anchor: as before
+    // A hat: its bones stand still, its world matrix moves. Another one in its place is no match.
+    const float here[12] = {1, 0, 0, 10, 0, 1, 0, 20, 0, 0, 1, 30}, there[12] = {1, 0, 0, 10.2f, 0, 1, 0, 20, 0, 0, 1, 30},
+                far_off[12] = {1, 0, 0, 15, 0, 1, 0, 20, 0, 0, 1, 30};
+    const Anchor bone{0, 0, 0, true};
+    assert(bone.Near(bone.In(nullptr)) && bone.In(here).x == 10 && bone.In(here).z == 30);
+    assert(bone.In(here).Near(bone.In(there)) && bone.In(here).Moved(bone.In(there)) && !bone.In(here).Near(bone.In(far_off)));
     assert(ClassifyBuffer(864) == BufferRole::Other && ClassifyBuffer(416) == BufferRole::Other);
     assert(ClassifyBuffer(96) == BufferRole::SmallSkeleton &&
            ClassifyBuffer(384) == BufferRole::SmallSkeleton);

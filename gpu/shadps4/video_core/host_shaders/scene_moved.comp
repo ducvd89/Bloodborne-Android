@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// bbport (docs/upscaler.md, "Trails"; from the Metaphor port): the motion given to the upscalers is the camera's wherever a
+// draw has no vectors of its own, so where something that moves by itself has just been, the history still holds it: a
+// trail. This marks, at render size, where everything last frame had around this point was nearer than what is here now: a
+// reactive mask for FSR 3.1, a history cut for GSR 2. It keeps this frame's distances for the next one.
+// All four of last frame's samples around the point's exact place must have been nearer, so that a still edge, which the
+// jitter shows now from one side and now from the other, is never marked.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D depth_tex;    // the scene's depth; can be larger than the scene
+layout(binding = 1) uniform sampler2D motion_tex;   // render size, pixels, previous - current, without the jitter
+layout(binding = 2) uniform sampler2D previous_tex; // last frame's view distances
+layout(binding = 3) uniform sampler2D effects_tex;  // upscale_reactive.comp's mask (USE_EFFECTS)
+layout(binding = 4, r8) uniform writeonly image2D moved_img;
+layout(binding = 5, r32f) uniform writeonly image2D distance_img;
+layout(binding = 6) uniform sampler2D object_tex;   // the draws' own vectors (camera_motion.comp; USE_OBJECTS)
+
+layout(push_constant) uniform Params {
+    vec4 proj;            // current: x scale, y scale, z scale, z offset (camera_motion.comp)
+    vec4 previous_z;      // row z of previous view * inverse current view
+    vec2 jitter;          // render pixels, this frame's
+    vec2 previous_jitter; // and last frame's
+    uint reset;
+    uint inputs;          // USE_EFFECTS, USE_OBJECTS
+};
+
+const float FAR = 60000.0; // the sky
+const uint USE_EFFECTS = 1u, USE_OBJECTS = 2u;
+
+float Distance(float depth) {
+    return depth < 1.0 ? min(proj.w / min(depth - proj.z, -1e-8), FAR) : FAR;
+}
+
+// Whether `far` lies behind `near` by more than the distances' own error and a surface's slope.
+bool Behind(float far, float near) {
+    return far > near * 1.04 + 0.05;
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(moved_img);
+    if (any(greaterThanEqual(p, size))) return;
+    const float depth = texelFetch(depth_tex, p, 0).r;
+    float now = FAR, expected = FAR; // the view distance here, and the one last frame's camera had to this point
+    if (depth < 1.0) {
+        now = Distance(depth);
+        const vec2 ndc = (vec2(p) + 0.5 - jitter) / vec2(size) * 2.0 - 1.0;
+        expected = min(dot(previous_z, vec4(ndc * now / proj.xy, now, 1.0)), FAR);
+        // That is for a point that stands still. One with a vector of its own goes its own way: the player runs ahead of
+        // a camera that follows, always as far from it, and was marked whole, every frame (smeared until it stopped).
+        if ((inputs & USE_OBJECTS) != 0u) {
+            const vec2 object = texelFetch(object_tex, p, 0).ba; // valid, depth: as camera_motion.comp takes it
+            if (object.x > 0.99 && abs(object.y - depth) < max(2e-7, (proj.z - depth) * 0.01)) expected = min(expected, now);
+        }
+    }
+    imageStore(distance_img, p, vec4(now));
+    float moved = (inputs & USE_EFFECTS) != 0u ? texelFetch(effects_tex, p, 0).r : 0.0;
+    const vec2 motion = texelFetch(motion_tex, p, 0).rg;
+    // Where this point was among last frame's samples (texel i was sampled at i + 0.5 - jitter).
+    const vec2 place = vec2(p) - jitter + motion + previous_jitter;
+    if (reset == 0u && expected > 0.0 && all(greaterThanEqual(place, vec2(0.0))) &&
+        all(lessThan(place, vec2(size - 1)))) {
+        const ivec2 base = ivec2(place);
+        float farthest = 0.0;
+        for (int y = 0; y <= 1; ++y)
+            for (int x = 0; x <= 1; ++x)
+                farthest = max(farthest, texelFetch(previous_tex, base + ivec2(x, y), 0).r);
+        if (Behind(expected, farthest)) {
+            // Not right beside what is nearer now: the upscaled outline of a figure on the move takes its history by these
+            // points too, and was left with one frame's samples. They are marked a frame later, when it has gone on.
+            bool beside = false;
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x)
+                    beside = beside || Behind(now, Distance(texelFetch(depth_tex, clamp(p + ivec2(x, y), ivec2(0), size - 1), 0).r));
+            if (!beside) moved = 1.0;
+        }
+    }
+    imageStore(moved_img, p, vec4(moved));
+}

@@ -19,6 +19,7 @@
 #include "ffx_vk_portable.h"
 #include "ffx_vk_fsr3_3_1_5_bridge.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
+#include "video_core/host_shaders/scene_moved_comp.h"
 #include "video_core/host_shaders/upscale_reactive_comp.h"
 #include "video_core/host_shaders/taa_comp.h"
 #include "video_core/host_shaders/taa_sharpen_comp.h"
@@ -39,6 +40,14 @@
 namespace Vulkan {
 
 namespace {
+
+/// scene_moved.comp's push constants.
+struct MovedPush {
+    std::array<float, 4> proj, previous_z;
+    std::array<float, 2> jitter, previous_jitter;
+    u32 reset, inputs; ///< inputs: 1 the effects' mask, 2 the draws' own vectors
+};
+static_assert(sizeof(MovedPush) == 56);
 
 FfxVkPortableImage Describe(vk::Image image, vk::Format format, u32 width, u32 height,
                             vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect,
@@ -613,6 +622,14 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
                    vk::ImageUsageFlagBits::eTransferSrc);
     make_image(reactive_image, reactive_view, vk::Format::eR8Unorm,
                vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled);
+    if (!use_taa) { // (TAA compares depths itself)
+        const auto usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
+        make_image(moved_image, moved_view, vk::Format::eR8Unorm, usage);
+        for (u32 i = 0; i < distance_images.size(); ++i) {
+            make_image(distance_images[i], distance_views[i], vk::Format::eR32Sfloat, usage);
+        }
+    }
+    distance_valid = false;
     fsr4_linear_view.reset();
     fsr4_linear_image = VideoCore::UniqueImage{};
     if (use_fsr4 && !use_gsr2) {
@@ -783,6 +800,23 @@ void TemporalUpscaler::CreatePipelines() {
             .addressModeV = vk::SamplerAddressMode::eClampToEdge,
             .addressModeW = vk::SamplerAddressMode::eClampToEdge}));
         taa_pipeline = compute(TAA_COMP, *taa_pipeline_layout);
+    }
+    {
+        std::array<vk::DescriptorSetLayoutBinding, 7> bindings{};
+        for (u32 i = 0; i < bindings.size(); ++i) {
+            bindings[i] = {.binding = i,
+                .descriptorType = i < 4 || i == 6 ? vk::DescriptorType::eCombinedImageSampler
+                                        : vk::DescriptorType::eStorageImage,
+                .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute};
+        }
+        moved_desc_layout = Check(device.createDescriptorSetLayoutUnique({
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+            .bindingCount = u32(bindings.size()), .pBindings = bindings.data()}));
+        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, sizeof(MovedPush)};
+        moved_pipeline_layout = Check(device.createPipelineLayoutUnique({
+            .setLayoutCount = 1, .pSetLayouts = &*moved_desc_layout,
+            .pushConstantRangeCount = 1, .pPushConstantRanges = &push}));
+        moved_pipeline = compute(SCENE_MOVED_COMP, *moved_pipeline_layout);
     }
 }
 
@@ -1159,6 +1193,89 @@ bool TemporalUpscaler::RecordReactive(vk::ImageView color_view) {
     return true;
 }
 
+bool TemporalUpscaler::RecordMoved(vk::ImageView depth_view, bool effects) {
+    static const bool wanted = [] {
+        const char* env = std::getenv("BB_SCENE_MOVED");
+        const bool on = !env || env[0] != '0';
+        std::printf("Upscaler: no history where something nearer has just gone: %s (BB_SCENE_MOVED)\n",
+                    on ? "on" : "off");
+        return on;
+    }();
+    // FSR 4 and DLSS take no such mask, TAA compares depths itself.
+    if (!wanted || UseExternalUpscaler() || UseDlss() ||
+        BbSettings::Get().upscaler == BbSettings::UpscalerTaa || !moved_image) {
+        distance_valid = false;
+        return false;
+    }
+    const auto camera = camera_motion.TaaDepthParameters();
+    const bool fresh = reset || !distance_valid;
+    const vk::ImageView objects = camera_motion.ObjectMotionUsed();
+    const MovedPush push{
+        .proj = camera[0],
+        .previous_z = camera[2],
+        .jitter = jitter,
+        .previous_jitter = distance_jitter,
+        .reset = fresh ? 1u : 0u,
+        .inputs = (effects ? 1u : 0u) | (objects ? 2u : 0u),
+    };
+    const u32 next = distance_next, last = next ^ 1;
+    const vk::ImageLayout last_layout =
+        distance_valid ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined;
+    // What the pass reads is captured: it may be recorded on a recording thread.
+    scheduler.RecordCrumb({.name = "upscaler moved guard"},
+                          [push, last_layout, w = width, h = height, moved = vk::Image(moved_image),
+                           now = vk::Image(distance_images[next]), before = vk::Image(distance_images[last]),
+                           views = std::array<vk::ImageView, 7>{
+                               depth_view, *motion_view, *distance_views[last],
+                               effects ? *reactive_view : *motion_view, *moved_view, *distance_views[next],
+                               objects ? objects : *motion_view},
+                           sampler = *taa_sampler, pipeline = *moved_pipeline,
+                           layout = *moved_pipeline_layout](vk::CommandBuffer cmdbuf) {
+        const auto compute = vk::PipelineStageFlagBits2::eComputeShader;
+        const auto barrier = [](vk::Image image, vk::PipelineStageFlags2 src_stage,
+                                vk::AccessFlags2 src_access, vk::ImageLayout old_layout,
+                                vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access) {
+            return vk::ImageMemoryBarrier2{
+                .srcStageMask = src_stage, .srcAccessMask = src_access,
+                .dstStageMask = dst_stage, .dstAccessMask = dst_access,
+                .oldLayout = old_layout, .newLayout = vk::ImageLayout::eGeneral, .image = image,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+        };
+        const auto all = vk::PipelineStageFlagBits2::eAllCommands;
+        const std::array<vk::ImageMemoryBarrier2, 3> to_use{
+            barrier(moved, all, vk::AccessFlagBits2::eNone, vk::ImageLayout::eUndefined, compute,
+                    vk::AccessFlagBits2::eShaderStorageWrite),
+            barrier(now, all, vk::AccessFlagBits2::eNone, vk::ImageLayout::eUndefined, compute,
+                    vk::AccessFlagBits2::eShaderStorageWrite),
+            barrier(before, compute, vk::AccessFlagBits2::eShaderStorageWrite, last_layout, compute,
+                    vk::AccessFlagBits2::eShaderSampledRead)};
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(to_use.size()),
+                                 .pImageMemoryBarriers = to_use.data()});
+        std::array<vk::DescriptorImageInfo, 7> infos{};
+        std::array<vk::WriteDescriptorSet, 7> writes{};
+        for (u32 i = 0; i < infos.size(); ++i) {
+            infos[i] = {.sampler = i < 4 || i == 6 ? sampler : vk::Sampler{}, .imageView = views[i],
+                        .imageLayout = vk::ImageLayout::eGeneral};
+            writes[i] = {.dstBinding = i, .descriptorCount = 1,
+                         .descriptorType = i < 4 || i == 6
+                                               ? vk::DescriptorType::eCombinedImageSampler
+                                               : vk::DescriptorType::eStorageImage,
+                         .pImageInfo = &infos[i]};
+        }
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
+        cmdbuf.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push);
+        cmdbuf.dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        const auto to_read = barrier(moved, compute, vk::AccessFlagBits2::eShaderStorageWrite,
+                                     vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+    });
+    distance_next = last;
+    distance_valid = true;
+    distance_jitter = jitter;
+    return true;
+}
+
 void TemporalUpscaler::Run() {
     if (auto* profiler = GpuProfiler::Get()) {
         const char* label = BbSettings::Get().upscaler == BbSettings::UpscalerTaa
@@ -1247,6 +1364,7 @@ void TemporalUpscaler::Run() {
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
 
     const bool has_reactive = mask_ready || RecordReactive(input_color_view);
+    const bool has_moved = RecordMoved(input_depth_view, has_reactive);
 
     const auto now = std::chrono::steady_clock::now();
     float frame_ms = std::chrono::duration<float, std::milli>(now - last_frame).count();
@@ -1266,7 +1384,8 @@ void TemporalUpscaler::Run() {
             RecordFsr4Reactive(cmdbuf, input_color_view, w, h, ow, oh);
         }
     } else if (UseGsr2()) {
-        dispatched = RecordGsr2(cmdbuf, input_color_view, input_depth_view, w, h, ow, oh);
+        dispatched = RecordGsr2(cmdbuf, input_color_view, input_depth_view, w, h, ow, oh,
+                                has_moved ? *moved_view : vk::ImageView{});
     } else if (UseDlss()) {
         dispatched = RecordDlss(
             cmdbuf,
@@ -1295,8 +1414,9 @@ void TemporalUpscaler::Run() {
         // Optional inputs, absent: a described but null image.
         info.exposure.structSize = sizeof(info.exposure);
         info.reactiveMask.structSize = sizeof(info.reactiveMask);
-        if (has_reactive) {
-            info.reactiveMask = Describe(vk::Image(reactive_image), vk::Format::eR8Unorm, w, h,
+        if (has_reactive || has_moved) {
+            info.reactiveMask = Describe(vk::Image(has_moved ? moved_image : reactive_image),
+                                         vk::Format::eR8Unorm, w, h,
                                          vk::ImageUsageFlagBits::eStorage |
                                              vk::ImageUsageFlagBits::eSampled,
                                          vk::ImageAspectFlagBits::eColor,
@@ -1878,6 +1998,12 @@ void TemporalUpscaler::RunScaled() {
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
             vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
+    // As in Run(): the first frame after a camera cut starts without history.
+    if (camera_motion.CameraCut()) {
+        reset = true;
+    }
+    const bool has_reactive = mask_ready && ReactiveOn();
+    const bool has_moved = RecordMoved(depth_view, has_reactive);
 
     const auto now = std::chrono::steady_clock::now();
     float frame_ms = std::chrono::duration<float, std::milli>(now - last_frame).count();
@@ -1900,7 +2026,8 @@ void TemporalUpscaler::RunScaled() {
             // The game's tonemapped frame as it is, like FSR 3.1 gets it (GSR 2 is made for
             // display-referred color too); the blit below writes it to the UI image.
             fsr4_linear_frame = false;
-            ok4 = RecordGsr2(cmdbuf, color_view, depth_view, w, h, ow, oh);
+            ok4 = RecordGsr2(cmdbuf, color_view, depth_view, w, h, ow, oh,
+                             has_moved ? *moved_view : vk::ImageView{});
         } else if (UseDlss()) {
             fsr4_linear_frame = false;
             ok4 = RecordDlss(cmdbuf,
@@ -2087,8 +2214,9 @@ void TemporalUpscaler::RunScaled() {
                            FFX_VK_PORTABLE_RESOURCE_STATE_UNORDERED_ACCESS);
     info.exposure.structSize = sizeof(info.exposure);
     info.reactiveMask.structSize = sizeof(info.reactiveMask);
-    if (mask_ready && ReactiveOn()) {
-        info.reactiveMask = Describe(vk::Image(reactive_image), vk::Format::eR8Unorm, w, h,
+    if (has_reactive || has_moved) {
+        info.reactiveMask = Describe(vk::Image(has_moved ? moved_image : reactive_image),
+            vk::Format::eR8Unorm, w, h,
             vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled,
             vk::ImageAspectFlagBits::eColor, FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
     }
@@ -2381,7 +2509,7 @@ bool TemporalUpscaler::UseGsr2() const {
 }
 
 bool TemporalUpscaler::RecordGsr2(vk::CommandBuffer cmdbuf, vk::ImageView color, vk::ImageView depth,
-                                  u32 w, u32 h, u32 ow, u32 oh) {
+                                  u32 w, u32 h, u32 ow, u32 oh, vk::ImageView moved) {
     if (!gsr2) {
         gsr2 = std::make_unique<GsrUpscaler>(instance, scheduler);
     }
@@ -2401,6 +2529,7 @@ bool TemporalUpscaler::RecordGsr2(vk::CommandBuffer cmdbuf, vk::ImageView color,
         .vertical_fov = camera_motion.VerticalFov(),
         .camera_still = camera_motion.CameraStill(),
         .reset = reset,
+        .moved = moved,
     });
     if (!ok) {
         std::printf("Upscaler: GSR 2 failed; falling back to FSR 3.1\n");

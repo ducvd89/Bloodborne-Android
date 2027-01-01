@@ -37,6 +37,8 @@ vec3 DecodeColor(uint sample32)
 }
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#define STEADY_LIMIT 0.25
+
 layout(binding = 0) uniform sampler2D PrevHistoryOutput;
 layout(binding = 1) uniform sampler2D MotionDepthClipAlphaBuffer;
 layout(binding = 2) uniform usampler2D YCoCgColor;
@@ -55,7 +57,7 @@ layout(push_constant) uniform Params
     float MinLerpContribution;
     uint  sameCameraFrmNum;
     uint  reset;
-    uint  historyFilter;
+    uint  historyFilter; // 1: Catmull-Rom; 2: steady (below)
 } params;
 
 // bbport: the previous output through a Catmull-Rom kernel, the 9-tap form collapsed to 5 bilinear
@@ -112,9 +114,14 @@ void main()
     float ColorMax = mda.w;
 
     vec4 History = textureLod(PrevHistoryOutput, PrevUV, 0.0);
-    vec3 HistoryColor = params.historyFilter != 0u ? SampleHistoryCatmullRom(PrevUV) : History.xyz;
+    vec3 HistoryColor = (params.historyFilter & 1u) != 0u ? SampleHistoryCatmullRom(PrevUV) : History.xyz;
     float Historyw = History.w;
-    float Wfactor = clamp(abs(Historyw), 0.0, 1.0);
+    // bbport, steady (from Metaphor's "longer history"): upstream stores no weight with the history, and with any motion at
+    // all gives it about ten times the frame's own samples, which at 1/2 scale are few: brick joints and fence bars then
+    // step with the jitter while the camera moves. The weight is gathered in the history's alpha here (at most
+    // STEADY_LIMIT, in the kernel's weights), and fades out between 16 and 48 output points of motion a frame.
+    const bool steady = (params.historyFilter & 2u) != 0u;
+    float Wfactor = steady ? 0.0 : clamp(abs(Historyw), 0.0, 1.0);
 
     /////upsample and compute box
     vec4 Upsampledcw = vec4(0.0);
@@ -313,7 +320,9 @@ void main()
     float baseupdate = OneMinusWfactor - OneMinusWfactor * depthfactor;
     baseupdate = min(baseupdate, mix(baseupdate, Upsampledcw.w *10.0f, clamp(10.0f* motion_viewport_len, 0.0, 1.0)));
     baseupdate = min(baseupdate, mix(baseupdate, Upsampledcw.w, clamp(motion_viewport_len *0.05f, 0.0, 1.0)));
-    float basealpha = baseupdate;
+    const float slow = steady ? 1.0 - clamp((motion_viewport_len - 16.0) / 32.0, 0.0, 1.0) : 0.0;
+    const float kept = clamp(Historyw, 0.0, STEADY_LIMIT) * (1.0 - depthfactor) * slow * (1.0 - float(params.reset));
+    float basealpha = max(baseupdate, kept);
 
     const float EPSILON = 1.192e-07f;
     float boxscale = max(depthfactor, clamp(motion_viewport_len * 0.05f, 0.0, 1.0));
@@ -327,10 +336,11 @@ void main()
     vec3 clampedcolor = clamp(HistoryColor, rectboxmin, rectboxmax);
     float startLerpValue = params.MinLerpContribution; //params.MinLerpContribution; //MinLerpContribution;
     if ((abs(mda.x) + abs(mda.y)) > 0.000001) startLerpValue = 0.0;
+    if (steady) startLerpValue = 0.0; // history outside the color box is never shown as it is: no trails on still ground
 	float lerpcontribution = (any(greaterThan(rectboxmin, HistoryColor)) || any(greaterThan(HistoryColor, rectboxmax))) ? startLerpValue : 1.0f;
 
 	HistoryColor = mix(clampedcolor, HistoryColor, clamp(lerpcontribution, 0.0, 1.0));
-    float basemin = min(basealpha, 0.1f);
+    float basemin = min(basealpha, mix(0.1, basealpha, slow * 0.3));
     basealpha = mix(basemin, basealpha, clamp(lerpcontribution, 0.0, 1.0));
 
     ////blend color
@@ -338,7 +348,7 @@ void main()
     float alpha = clamp(Upsampledcw.w / alphasum + float(params.reset), 0.0, 1.0);
     Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
     
-    imageStore(HistoryOutput, ivec2(gl_GlobalInvocationID.xy), vec4(Upsampledcw.xyz, Wfactor));
+    imageStore(HistoryOutput, ivec2(gl_GlobalInvocationID.xy), vec4(Upsampledcw.xyz, steady ? min(alphasum, STEADY_LIMIT) : Wfactor));
 
     ////ycocg to rgb
     float x_z = Upsampledcw.x - Upsampledcw.z;
