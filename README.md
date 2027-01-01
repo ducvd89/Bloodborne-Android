@@ -23,7 +23,7 @@
 
 A port of Bloodborne (PS4, **v1.09**), not an emulator. Experimental. You need your own copy of the game.
 
-> **New in 2.5.3: less smearing with GSR 2, and controller opacity.** Hats, heads and weapons no longer smear while you move, and brick lines and walls jiggle less while the camera moves. **Menu → Controls → Controller opacity** makes the on-screen buttons fainter. On chips with three kinds of CPU cores each thread now stays on the cores that suit it (Graphics settings, under the CPU cores, turns it off). No native code rebuild is needed from 2.5.2; from an older version the app asks for it once. Updates in place from 2.5.2.
+> **New in 2.5.3: less smearing with GSR 2, and controller opacity.** Hats, heads and weapons no longer smear while you move, and brick lines and walls jiggle less while the camera moves. **Menu → Controls → Controller opacity** makes the on-screen buttons fainter. On chips with three kinds of CPU cores each thread now stays on the cores that suit it: the AYN Thor runs about 4-5 °C cooler (Graphics settings, under the CPU cores, turns it off). No native code rebuild is needed from 2.5.2; from an older version the app asks for it once. Updates in place from 2.5.2.
 
 > **New in 2.5.2: no more sinking into the ground, and a new shader translator.** Model detail goes back to **Game default** once with this update: "Lowest", the default until now, could draw the ground above the one you walk on. The new shader translator (v2) is on for the game's compute shaders: **if the game crashes or stays black, turn off Menu → Debug options → Shader translator v2.** A rare freeze while loading now repairs itself. After this update the app asks you to **rebuild the native code once**, as in 2.5.1. Updates in place from 2.5.1.
 

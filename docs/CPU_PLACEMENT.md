@@ -24,7 +24,9 @@ looks at all of them every four seconds.
   group of the thread that starts it. The log says `Cores: started in Android's group ...`.
 
 Measured in Metaphor on the Thor: less CPU time by hand-placing (about 355 to 325 %), and with the final rules no stutter but
-no visible gain in frame rate either. **Not yet measured in Bloodborne.**
+no visible gain in frame rate either. In Bloodborne on the Thor (2.5.3): about 4-5 °C
+cooler, read from the device's own second-screen overlay while playing; that build also has the changes of the next section,
+so the share of each is not known. CPU time and frame rate have not been compared.
 
 Tests: `tests/test_place.cpp` (`place-test`), `tests/android-cpu-group/run.sh`.
 
@@ -40,4 +42,4 @@ Also from the Metaphor port, on by default everywhere:
 - The sets of changed register blocks were walked and merged bit by bit (libc++'s `std::bitset`), about 30 % of the command
   thread's samples there. Now word by word (`amdgpu/block_set.h`), and blocks are compared four words at a time.
 
-The shares are Metaphor's; **the gain is not measured, in either game.** Test: `tests/test_cpu_paths.cpp` (`cpu-paths-test`).
+The shares are Metaphor's; **the gain of these alone is not measured, in either game.** Test: `tests/test_cpu_paths.cpp` (`cpu-paths-test`).
