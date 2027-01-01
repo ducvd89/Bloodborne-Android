@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
     private View resume;
     private LinearLayout pauseItem;
     private TextView pausedChip;
-    private LinearLayout vibrationItem, gameSettingsItem, cheatsItem, modsItem, graphicsItem, frameGenItem, driverItem, controllerItem, remapItem, folderItem, saveLocationItem;
+    private LinearLayout vibrationItem, gameSettingsItem, cheatsItem, modsItem, graphicsItem, frameGenItem, driverItem, controllerItem, opacityItem, remapItem, folderItem, saveLocationItem;
     private TouchControllerOverlay controllerOverlay;
     private PadBridge pad;
     private AudioBridge audio;
@@ -376,6 +376,11 @@ public final class MainActivity extends Activity {
             closeDrawer();
             controllerOverlay.edit(null);
         });
+        opacityItem=menuItem("ic_tune","Controller opacity","",() -> {
+            controllerPreview=true;
+            closeDrawer(); // shows the controller
+            new ControllerOpacityDialog(this,controllerOverlay,() -> { controllerPreview=false; if (!destroyed) applyOverlayVisibility(); }).show();
+        });
         vibrationItem=menuItem("ic_gamepad","Vibration","",() -> {
             boolean on=!vibrationEnabled();
             getSharedPreferences("bloodborne",MODE_PRIVATE).edit().putBoolean("vibration",on).apply();
@@ -538,6 +543,7 @@ public final class MainActivity extends Activity {
         setDetail(driverItem,choice.equals("auto") ? "Automatic: "+AutoDriver.describe(gpu,Build.VERSION.SDK_INT)
             : driver==null ? "Phone's own driver" : driver.title());
         setDetail(controllerItem,controllerEnabled() ? "On" : "Off");
+        setDetail(opacityItem,controllerOverlay.opacity()+" %");
         setDetail(vibrationItem,vibrationEnabled() ? "On" : "Off");
         setDetail(remapItem,ButtonRemapDialog.summary(getSharedPreferences("bloodborne",MODE_PRIVATE)));
         setDetail(saveLocationItem,customSaves()==null ? "App storage" : customSaves());
@@ -974,12 +980,14 @@ public final class MainActivity extends Activity {
         if (atlas!=null) atlas.setGamePaused(paused);
     }
     /** The touch controller shows while the menu is closed and the game is not paused, when it is on, or when the layout
-     *  editor is open on it (the Controller menu's, or the mini map's from the Hunter's Atlas menu). */
+     *  editor is open on it (the Controller menu's, or the mini map's from the Hunter's Atlas menu), or behind its opacity
+     *  slider (which takes the touches). */
+    private boolean controllerPreview;
     private void applyOverlayVisibility() {
         if (controllerOverlay==null) return;
         boolean paused;
         synchronized (pauseLock) { paused=userPaused; }
-        boolean show=!drawerOpen && (controllerOverlay.isEditing() || (controllerEnabled() && !paused && !fullMapOpen));
+        boolean show=!drawerOpen && (controllerOverlay.isEditing() || controllerPreview || (controllerEnabled() && !paused && !fullMapOpen));
         controllerOverlay.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
     }
     /** Opens the full-screen map (Hunter's Atlas) over the game: the on-screen controller is released and hidden, the mini map hides,

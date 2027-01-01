@@ -75,7 +75,19 @@ final class TouchControllerOverlay extends View {
         preferences=context.getSharedPreferences("bloodborne",Context.MODE_PRIVATE);
         load(null);
         setContentDescription("On-screen PlayStation controller");
+        applyOpacity();
     }
+
+    /** The controls' opacity in percent of their own (translucent) colors: 100, the default, is how they are drawn below.
+     *  One value for every screen shape; the layout editor always shows them in full. */
+    static final int OPACITY_MIN=10, OPACITY_MAX=100;
+    private static final String PREF_OPACITY="overlay_opacity";
+    private static int clampOpacity(int percent) { return Math.max(OPACITY_MIN,Math.min(OPACITY_MAX,percent)); }
+    int opacity() { return clampOpacity(preferences.getInt(PREF_OPACITY,OPACITY_MAX)); }
+    void setOpacity(int percent) { preferences.edit().putInt(PREF_OPACITY,clampOpacity(percent)).apply(); applyOpacity(); }
+    private void applyOpacity() { setAlpha(editing ? 1f : opacity()/100f); }
+    /** The alpha goes to each shape instead of through an off-screen buffer as large as the screen, every frame. */
+    @Override public boolean hasOverlappingRendering() { return false; }
 
     /** One layout per screen shape: a device with several screens or window sizes (a foldable's inner and outer
      *  screens) keeps a layout for each, applied when the overlay takes that shape. A shape is the aspect ratio in
@@ -264,12 +276,12 @@ final class TouchControllerOverlay extends View {
     }
     void release() { controls.clear(); positions.clear(); cameraPointer=-1; publish(); }
     void edit(Runnable done) {
-        release(); editing=true; selected=null; onEditDone=done; invalidate();
+        release(); editing=true; selected=null; onEditDone=done; applyOpacity(); invalidate();
         if (miniListener!=null) miniListener.editing(true);
     }
     boolean isEditing() { return editing; }
     private void finishEdit() {
-        editPointer=pinchPointer=-1; dragged=selected=null; editing=false; invalidate();
+        editPointer=pinchPointer=-1; dragged=selected=null; editing=false; applyOpacity(); invalidate();
         notifyMini(false);
         if (miniListener!=null) miniListener.editing(false);
         if (onEditDone!=null) onEditDone.run();

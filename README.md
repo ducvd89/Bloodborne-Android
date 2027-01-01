@@ -125,7 +125,7 @@ Swipe in from the left edge or press Back.
 
 - **Game**: Back to game, **Pause game** / Play game, Game settings (game language, skip intros and the online screen, free camera, debug menu), Cheats, Mods, **Hunter's Atlas** (map on/off, second screen or floating mini map, opacity, size, footprint size), **Online** (server, account, connection test), **Native CPU** (status of the native code, **Rebuild on this phone**, import it).
 - **Graphics**: aspect ratio, resolution, upscaler, FPS limit, effects; **Bloodframe**; GPU driver.
-- **Controls**: on-screen controller and its layout (also moves and resizes the mini map), **Remap buttons** for gamepads, controller vibration on/off. Drag outside the buttons to turn the camera.
+- **Controls**: on-screen controller, its layout (also moves and resizes the mini map) and its opacity, **Remap buttons** for gamepads, controller vibration on/off. Drag outside the buttons to turn the camera.
 - **Storage**: game folder, back up and restore saves.
 - **App**: Report a problem, Check for updates, Debug options (turn off unified memory if you see new glitches or crashes).
 
