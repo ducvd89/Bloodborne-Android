@@ -16,7 +16,7 @@ The groups are read from each core's top clock; a chip without all three kinds i
 performance service give threads all cores again while the game plays: the busy threads put themselves back, and `bb:Place`
 looks at all of them every four seconds.
 
-- `cpu_place` in `bbport.ini` (Graphics settings, under the CPU cores): `on` (default), `off`, or to compare `jobs_wide`,
+- `cpu_place` in `bbport.ini` (Debug options, under the CPU cores): `on` (default), `off`, or to compare `jobs_wide`,
   `helpers_small`, `no_fast`, `fast_only` (see `bbport_place.h`). `BB_CPU_PLACE` overrides. On a PC the default is off.
 - Always within the cores chosen in `thor_cpus`. `BB_GPUCOMM_CPUS` still pins the command thread by hand.
 - The log says `Placement: drawing on cores ...` once, and once a minute how often threads had to be put back.

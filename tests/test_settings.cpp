@@ -17,6 +17,23 @@ static std::string Read(const char* path) {
 }
 
 int main() {
+    {
+        // Changed while the game runs (bbport_live.h): only what needs no new start.
+        auto& v = BbSettings::Get();
+        v.upscaler = BbSettings::UpscalerGsr2;
+        assert(BbSettings::SetLive("upscaler", "fsr3") && v.upscaler == BbSettings::UpscalerFsr3);
+        assert(!BbSettings::SetLive("upscaler", "off") && v.upscaler == BbSettings::UpscalerFsr3);
+        v.upscaler = BbSettings::UpscalerOff;
+        assert(!BbSettings::SetLive("upscaler", "gsr2") && v.upscaler == BbSettings::UpscalerOff);
+        v.upscaler = BbSettings::UpscalerFsr3;
+        assert(BbSettings::SetLive("sharpness", "0.40") && v.sharpness == 0.4f);
+        assert(BbSettings::SetLive("show_fps", "1") && v.show_fps);
+        v.show_fps = false;
+        const int preset = v.preset;
+        assert(!BbSettings::SetLive("preset", "5") && v.preset == preset);
+        v.sharpness = 0.3f;
+    }
+
     char path[] = "/tmp/bbport-settings-test-XXXXXX";
     const int fd = mkstemp(path);
     assert(fd >= 0);

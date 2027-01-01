@@ -13,6 +13,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "bbport_toggles.h"
 #include "video_core/renderer_vulkan/vk_frame_latency.h"
 
 namespace Vulkan::FrameLatency {
@@ -74,7 +75,7 @@ State& Get() {
         auto* s = new State; // never destroyed: the poller runs for the process
         s->poller = std::thread([s] {
             while (true) {
-                std::this_thread::sleep_for(std::chrono::microseconds(250));
+                std::this_thread::sleep_for(std::chrono::microseconds(BbToggle::Experiment(2048) ? 50000 : 250));
                 std::scoped_lock lock{s->mutex};
                 const s64 now = NowNs();
                 for (auto it = s->watches.begin(); it != s->watches.end();) {
@@ -190,7 +191,9 @@ void NoteGameSubmit() {
 }
 
 u64 Begin() {
-    if (!Enabled()) {
+    // BB_TOGGLE_FILE, bit 2048: no timeline for now. Asking the GPU for its progress every 0.25 ms may
+    // itself change what is measured.
+    if (!Enabled() || BbToggle::Experiment(2048)) {
         return 0;
     }
     s64 submitted = 0;

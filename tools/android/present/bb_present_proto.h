@@ -72,7 +72,7 @@
 
 #define BB_PRESENT_MAGIC 0x52504242u /* "BBPR" */
 #define BB_PRESENT_VERSION 3u
-#define BB_PRESENT_MAX_BUFFERS 8u
+#define BB_PRESENT_MAX_BUFFERS 16u
 
 /* HELLO flags. */
 #define BB_PRESENT_FLAG_FIFO 0x1u /* show every frame for at least one refresh, in order (VSync) */

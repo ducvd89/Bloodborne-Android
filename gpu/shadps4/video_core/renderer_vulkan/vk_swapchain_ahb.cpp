@@ -4,10 +4,15 @@
 #include <android/hardware_buffer.h>
 #include <poll.h>
 #include <unistd.h>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <thread>
 #include "bb_lsfg_state.h"
+#include "bbport_toggles.h"
+#include "bbport_live.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "imgui/renderer/imgui_core.h"
@@ -26,16 +31,17 @@ constexpr u64 AhbUsage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
 
 /// BB_PRESENT_BUFFERS: the number of buffers (3 by default: one shown, one pending, one rendered).
 /// With Lossless Scaling frame generation (multiplier 2-4) a cycle holds one buffer per frame it shows
-/// (the multiplier) while the app still has the last ones: multiplier + 3.
+/// (the multiplier) while the app still has the last ones, and one more that the display has really
+/// let go of (AwaitIdleBuffer): multiplier + 4.
 u32 BufferCount(u32 lsfg_multiplier) {
     if (const char* value = std::getenv("BB_PRESENT_BUFFERS")) {
         const long count = std::strtol(value, nullptr, 10);
-        if (count >= 2 && count <= static_cast<long>(8)) {
+        if (count >= 2 && count <= 16) {
             return static_cast<u32>(count);
         }
     }
     if (lsfg_multiplier >= 2 && lsfg_multiplier <= 4) {
-        return lsfg_multiplier + 3;
+        return lsfg_multiplier + 4;
     }
     return 3;
 }
@@ -70,7 +76,7 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
         "swapchain cannot synchronize with the app");
     if (BbPresent::Client::Configured()) {
         if (!client.Connect(window.GetWidth(), window.GetHeight(), AhbFormat, image_count,
-                            BbPresent::Client::VsyncRequested() || lsfg_multiplier >= 2)) {
+                            BbLive::Vsync() || lsfg_multiplier >= 2)) {
             std::printf("Present: no connection to the app: frames are rendered but not shown\n");
         }
     } else {
@@ -252,11 +258,25 @@ void Swapchain::CreateBuffer(u32 index) {
 }
 
 void Swapchain::SetFrameGeneration(u32 lsfg_multiplier) {
+    frame_generation = lsfg_multiplier >= 2;
     if (client.Connected() &&
-        !client.SetFifo(BbPresent::Client::VsyncRequested() || lsfg_multiplier >= 2)) {
+        !client.SetFifo(BbLive::Vsync() || lsfg_multiplier >= 2)) {
         PeerGone();
     }
-    const u32 count = BufferCount(lsfg_multiplier);
+    u32 count = BufferCount(lsfg_multiplier);
+    // Comparisons while the game runs: "buffers=" in "<state file>.tune" (see Lsfg::Create).
+    if (const char* state = BbLsfgState::FilePath(); state && frame_generation) {
+        if (FILE* tune = std::fopen((std::string{state} + ".tune").c_str(), "r")) {
+            char key[32];
+            int value = 0;
+            while (std::fscanf(tune, " %31[a-z]=%d", key, &value) == 2) {
+                if (std::string{key} == "buffers" && value >= 3 && value <= 16) {
+                    count = static_cast<u32>(value);
+                }
+            }
+            std::fclose(tune);
+        }
+    }
     if (count != image_count) {
         image_count = count;
         Recreate(width != 0 ? width : window.GetWidth(), height != 0 ? height : window.GetHeight());
@@ -315,6 +335,14 @@ void Swapchain::HandleRelease(BbPresent::Release& release) {
         return;
     }
     Buffer& buffer = buffers[release.index];
+    if (!buffer.at_app) { // given back twice: as a second free buffer it would be drawn into on screen
+        std::printf("Present: buffer %u was released twice\n", release.index);
+        if (release.fence_fd >= 0) {
+            close(release.fence_fd);
+        }
+        return;
+    }
+    buffer.at_app = false;
     if (buffer.release_fd >= 0) {
         close(buffer.release_fd);
     }
@@ -328,17 +356,7 @@ bool Swapchain::AcquireNextImage() {
         return false;
     }
     BbPresent::Release release;
-    // Releases that arrived meanwhile.
-    while (client.Connected()) {
-        const int got = client.WaitRelease(release, 0);
-        if (got < 0) {
-            PeerGone();
-        }
-        if (got == 0) {
-            break;
-        }
-        HandleRelease(release);
-    }
+    TakeReleases();
     // All buffers are at the app: the display is slower than the game. Wait for one.
     const auto wait_start = std::chrono::steady_clock::now();
     bool warned = false;
@@ -354,10 +372,77 @@ bool Swapchain::AcquireNextImage() {
             LOG_WARNING(Render_Vulkan, "AHB swapchain: no buffer released by the app for 5 s");
         }
     }
+    if (frame_generation && !BbToggle::Experiment(1024)) { // BB_TOGGLE_FILE: as before, to compare
+        AwaitIdleBuffer();
+    }
+    waited_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_start).count();
     image_index = free_queue.front();
     free_queue.pop_front();
     ImportAcquire(image_index);
     return !needs_recreation;
+}
+
+void Swapchain::TakeReleases() {
+    BbPresent::Release release;
+    while (client.Connected()) {
+        const int got = client.WaitRelease(release, 0);
+        if (got < 0) {
+            PeerGone();
+        }
+        if (got <= 0) {
+            break;
+        }
+        HandleRelease(release);
+    }
+}
+
+bool Swapchain::IdleBuffersWithin(u32 count, u32 ms) {
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    for (;;) {
+        TakeReleases();
+        u32 idle = 0;
+        for (const u32 index : free_queue) {
+            const int fd = buffers[index].release_fd;
+            idle += fd < 0 || WaitSyncFile(fd, 0) ? 1 : 0;
+        }
+        if (idle >= count) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= give_up) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+}
+
+void Swapchain::AwaitIdleBuffer() {
+    // The app gives a buffer back with a fence that signals when the display stops reading it, up to
+    // a refresh or more later. A submission that waits for that fence on the GPU holds the whole queue,
+    // and the game draws on the same one: with two or more buffers a frame its next frame started
+    // late every time (at x2 three refreshes a frame instead of two, the GPU partly idle). So the
+    // present thread waits here instead, for whichever buffer is let go of first.
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    for (;;) {
+        std::array<pollfd, 16> fences{};
+        u32 count = 0;
+        for (auto it = free_queue.begin(); it != free_queue.end(); ++it) {
+            const int fd = buffers[*it].release_fd;
+            if (fd < 0 || WaitSyncFile(fd, 0)) {
+                const u32 index = *it;
+                free_queue.erase(it);
+                free_queue.push_front(index);
+                return;
+            }
+            if (count < fences.size()) {
+                fences[count++] = {fd, POLLIN, 0};
+            }
+        }
+        if (std::chrono::steady_clock::now() >= give_up) {
+            return; // the GPU waits for the oldest, as without frame generation
+        }
+        poll(fences.data(), count, 2); // (short: another buffer may come back meanwhile)
+        TakeReleases();
+    }
 }
 
 void Swapchain::ImportAcquire(u32 index) {
@@ -415,13 +500,17 @@ int Swapchain::ExportPresentReady() {
 }
 
 bool Swapchain::Present() {
+    if (buffers[image_index].at_app) {
+        std::printf("Present: buffer %u was handed over twice\n", image_index);
+        return !needs_recreation;
+    }
     const int fence_fd = ExportPresentReady();
     ++frame_counter;
     if (client.Connected()) {
         if (!client.SendFrame(generation, image_index, frame_counter, width, height, fence_fd)) {
             PeerGone();
         }
-        // The buffer is the app's until its release.
+        buffers[image_index].at_app = true; // until its release
     } else {
         // Nobody shows it: the sync file is dropped, the buffer is free at once.
         free_queue.push_back(image_index);

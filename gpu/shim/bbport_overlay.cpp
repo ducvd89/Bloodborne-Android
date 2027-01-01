@@ -65,7 +65,10 @@ std::string prompt_title, prompt_text;
 
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
-float frame_ms_avg = 0.0f;
+/// The FPS readout: the game's own frames, and with frame generation the frames on screen.
+std::atomic<float> real_ms{0.0f};
+std::atomic<float> screen_fps{0.0f}; ///< 0: no generated frames
+std::atomic<u32> generated_frames{0};
 
 // The backend copies its vertices into mapped buffers without checking the map: a failed
 // vkMapMemory crashed the game (memcpy to address 0, android-0.2 with frame generation). A failed
@@ -267,7 +270,7 @@ void Menu() {
         BbSettings::Save();
     }
     ImGui::Text(BbSettings::MenuText("%.0f FPS  (%.1f ms)", "%.0f FPS  (%.1f мс)"),
-                frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f, frame_ms_avg);
+                real_ms.load() > 0.0f ? 1000.0f / real_ms.load() : 0.0f, real_ms.load());
 
     ImGui::SeparatorText(BbSettings::MenuText("Temporal upscaler", "Временной апскейлер"));
     const char* upscalers[] = {
@@ -656,8 +659,9 @@ void FpsCounter() {
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing);
     const auto& s = BbSettings::Get();
+    const float ms = real_ms.load(std::memory_order_relaxed);
     ImGui::Text(BbSettings::MenuText("%.0f FPS  %.1f ms  %s", "%.0f FPS  %.1f мс  %s"),
-                frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f, frame_ms_avg,
+                ms > 0.0f ? 1000.0f / ms : 0.0f, ms,
                 s.upscaler == BbSettings::UpscalerFsr3     ? "FSR 3.1"
                 : s.upscaler == BbSettings::UpscalerFsr4   ? "FSR 4"
                 : s.upscaler == BbSettings::UpscalerFsr411 ? "FSR 4.1.1"
@@ -665,6 +669,9 @@ void FpsCounter() {
                 : s.upscaler == BbSettings::UpscalerDlss   ? "DLSS"
                 : s.upscaler == BbSettings::UpscalerGsr2   ? "GSR 2"
                                                            : "");
+    if (const float shown = screen_fps.load(std::memory_order_relaxed); shown > 0.0f) {
+        ImGui::Text(BbSettings::MenuText("Frame gen  %.0f FPS", "Генерация кадров  %.0f FPS"), shown);
+    }
     ImGui::End();
 }
 
@@ -944,6 +951,28 @@ bool HandleEvent(const SDL_Event& event) {
 }
 #endif // !__ANDROID__
 
+void NoteGeneratedFrame() {
+    generated_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
+void NoteGameFrame() {
+    // Rates between two game frames half a second or more apart, so that whole frames are counted.
+    static auto since = std::chrono::steady_clock::now();
+    static u32 frames = 0;
+    ++frames;
+    const auto now = std::chrono::steady_clock::now();
+    const float ms = std::chrono::duration<float, std::milli>(now - since).count();
+    if (ms < 500.0f) {
+        return;
+    }
+    const u32 generated = generated_frames.exchange(0, std::memory_order_relaxed);
+    real_ms.store(ms / float(frames), std::memory_order_relaxed);
+    screen_fps.store(generated ? float(frames + generated) * 1000.0f / ms : 0.0f,
+                     std::memory_order_relaxed);
+    since = now;
+    frames = 0;
+}
+
 bool Visible() {
     return initialized && (menu_open || prompt_active || BbSettings::Get().show_fps);
 }
@@ -959,13 +988,10 @@ bool CapturesInput() {
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
 
-    // Present interval for the FPS readout (measured also while nothing is drawn).
+    // Present interval for the menu's animations (measured also while nothing is drawn).
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - last_present).count();
     last_present = now;
-    if (ms > 0.0f && ms < 1000.0f) {
-        frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
-    }
     if (std::getenv("BB_MENU_KEYS_FILE") && initialized) {
         std::scoped_lock lock{imgui_mutex};
         ScriptedKeys();

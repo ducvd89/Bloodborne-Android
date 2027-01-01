@@ -62,7 +62,7 @@ if [[ ${BB_SKIP_MAKO:-} != 1 ]]; then
     mkdir -p "$out/assets/mako-fg/model"
     cp "$mako/LICENSE" "$out/assets/mako-fg/"
     cp "$mako"/model/{weights.bin,transport.spv,ops.spv,mixture.spv} "$out/assets/mako-fg/model/"
-    { printf '\n--------------------------------------------------------------------------------\nMAKO FG by Eugenio Segala: the MAKO-FG V1.24 model files in assets/mako-fg (unchanged)\nCC BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/ (non-commercial use only)\nSource: https://huggingface.co/eugeniosegala/MAKO-FG\n--------------------------------------------------------------------------------\n\n'
+    { printf '\n--------------------------------------------------------------------------------\nMAKO FG by Eugenio Segala: the MAKO-FG V1.34 model files in assets/mako-fg (unchanged)\nCC BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/ (non-commercial use only)\nSource: https://huggingface.co/eugeniosegala/MAKO-FG\n--------------------------------------------------------------------------------\n\n'
       cat "$mako/LICENSE"
     } >> "$out/assets/THIRD_PARTY_LICENSES.txt"
 fi

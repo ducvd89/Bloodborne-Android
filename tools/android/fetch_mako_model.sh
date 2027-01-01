@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The MAKO-FG V1.24 model files the APK carries (assets/mako-fg/, build_frontend.sh) for Bloodframe 2.0's
+# The MAKO-FG V1.34 model files the APK carries (assets/mako-fg/, build_frontend.sh) for Bloodframe 2.0's
 # experimental MAKO-FG backend; the app copies them into bbport/mako-fg on start (MakoModel.java).
 # "MAKO FG by Eugenio Segala", CC BY-NC 4.0 (non-commercial use only; the release also passes on the
 # X4K1000FPS training data's non-commercial research-and-education condition). The files are unchanged;
@@ -11,17 +11,17 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 out=$PWD/.local-deps/android/mako-fg
-revision=18d7d690515a658c993f84029b245cb710cb83f2
+revision=4b14464d3608d07ec04bb8ce10106efdc5fda0cb
 base=https://huggingface.co/eugeniosegala/MAKO-FG/resolve/$revision
 mkdir -p "$out/model"
 
 # path  sha256
 files=(
-"LICENSE e990112837dcd5af880065d292f22f394f87c69912f957eabc54dc0285c6a7fc"
-"model/weights.bin 08ed3acfefa71a6d29a208e9a64c73d6593bfc2e83eb0230fe4f8d62ff7ea781"
-"model/transport.spv d2285a08b046fcb40ef63254589df3e1defa43e11e8f1026dd9a10c922db992d"
+"LICENSE 8518a8899e8e6ead3349f2bf09924aa446d85513d9b1eeacccc58ac34bd5ac1d"
+"model/weights.bin 0169b959f5d09789fb920bd5c0fbade8df560afdf1f9b580d01770bdb0b4f85f"
+"model/transport.spv e3538ff85fec5c4d2adb45964419e7960cb90456b2315fff26456d0506c94f9c"
 "model/ops.spv 431ec6d0224111435a62e9e1235d844cc9180083e9e5c79461b47d46a2b950ea"
-"model/mixture.spv f5395a370e03783273c68295c1b11215e8c0c7c978e07299b68d7e843d6c0e8e"
+"model/mixture.spv df16a8b4391df3c0bb9e30cb688b5573ee6cec832fedc655ec2039a110cfab94"
 )
 for entry in "${files[@]}"; do
     read -r name sha <<< "$entry"

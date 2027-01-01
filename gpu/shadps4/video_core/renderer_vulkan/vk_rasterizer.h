@@ -25,6 +25,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_v2_compute.h"
+#include "video_core/renderer_vulkan/vk_visibility.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace AmdGpu {
@@ -193,6 +194,14 @@ public:
     void SignalAfterHostCopies(std::function<void()> signal) {
         scheduler.SignalAfterHostCopies(std::move(signal));
     }
+    /// Whether work is handed to the draw recording thread at all (the GPU command thread).
+    bool HandsOverWork() const {
+        return UseDrawPipe();
+    }
+    /// Hands signals kept back with an unfinished render pass over now.
+    void ReleaseHeldSignals() {
+        scheduler.ReleaseHeldSignals();
+    }
     /// bbport BB_HONEST_LABELS=1: runs `signal` once the GPU has finished every command recorded
     /// before this call (the submission of the current tick), in call order, on a thread that
     /// waits on the work semaphore: fences the guest sees when the work is done, not when it is
@@ -229,6 +238,9 @@ public:
     bool OcclusionEvent(VAddr address, u32 pairs);
     /// Whether ZPASS_DONE events go to OcclusionEvent (the new memory model).
     static bool OcclusionTranslated();
+    /// bbport: the clip-space box an object group's visibility test draws (vk_visibility.h), from
+    /// the constants of its vertex shader, judged for this frame's picture.
+    Visibility::Box JudgeTestBox(const GraphicsPipeline* pipeline) const;
     /// bbport: a draw nothing can observe: no attachment, no pixel shader, no shader writes to
     /// memory and no occlusion counting. It is not recorded.
     [[nodiscard]] static bool DrawHasNoEffect(const GraphicsPipeline* pipeline,
@@ -424,10 +436,14 @@ private:
     };
     std::array<TextureSet, 32768> texture_sets{};
     u64 texture_set_hits = 0, texture_set_misses = 0;
+    u64 texture_sets_unprepared = 0; ///< lookups of draws without prepared T#s
     std::array<u64, 4> texture_set_why{}; ///< misses: other key, generation, image check, new
     /// Returns true when the stage's images were bound from the memo.
-    bool BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
-                             u32 first_image_idx, bool& barrier, TextureSet*& slot);
+    /// `hashes`: ImageDescHash of each of its images.
+    bool BindTexturesFromSet(const Shader::Info& stage, const u64* hashes, u32 first_image_idx,
+                             bool& barrier, TextureSet*& slot);
+    /// Whether the memo can hold the stage's images at all (sampled, fixed mips, not too many).
+    static bool TextureSetFits(const Shader::Info& stage);
     /// The prepared sharps of `stage` in the current prepared draw, if they fit it.
     const PreparedStage* FindPreparedStage(const Shader::Info& stage) const;
     /// Whether the helper may bind textures for this pipeline at all (fixed descriptor layout,
@@ -738,6 +754,7 @@ private:
     }
     std::unique_ptr<ConstantRing> constant_ring;
     std::unique_ptr<class OcclusionQueries> occlusion;
+    std::unique_ptr<VisibilityTests> visibility; ///< BB_CULL_HIDDEN=1
     std::unique_ptr<class GpuTimestamps> timestamps;
     std::unique_ptr<class IndirectGuard> indirect_guard; ///< stage B only (lazily)
     /// Submissions (prepared draws) kept alive until stage B reaches the position.

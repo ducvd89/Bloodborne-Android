@@ -80,6 +80,13 @@ final class FrameGenDialog {
         return (mako ? "MAKO-FG " : "lsfg4".equals(model(model)) ? "LSFG 4.0 " : "Lossless Scaling ")+lsfg+"×";
     }
 
+    /** What a multiplier makes of the FPS limit, which counts the game's own frames only: " (30 → 60 FPS)". */
+    static String result(String multiplier,String limit) {
+        if ("0".equals(multiplier) || "0".equals(limit)) return "";
+        int real=limit!=null && limit.matches("40|45|60") ? Integer.parseInt(limit) : 30;
+        return " ("+real+" → "+real*Integer.parseInt(multiplier)+" FPS)";
+    }
+
     void show() {
         final Map<String,String> ini=settings.read();
         final boolean fsr=fsrOn(get(ini,"frame_generation","0"),get(ini,"upscaler","gsr2"),get(ini,"lsfg_multiplier","0"));
@@ -101,7 +108,7 @@ final class FrameGenDialog {
         for (int i=0;i<VALUES.length;++i) if (VALUES[i].equals(get(ini,"lsfg_multiplier","0"))) selected=i;
         final RadioGroup multiplier=new RadioGroup(activity);
         for (int i=0;i<NAMES.length;++i) {
-            RadioButton b=new RadioButton(activity); b.setId(View.generateViewId()); b.setText(NAMES[i]); b.setTextSize(15);
+            RadioButton b=new RadioButton(activity); b.setId(View.generateViewId()); b.setText(NAMES[i]+result(VALUES[i],get(ini,"fps_limit","30"))); b.setTextSize(15);
             multiplier.addView(b); if (i==selected) multiplier.check(b.getId());
         }
         box.addView(multiplier);
@@ -178,8 +185,8 @@ final class FrameGenDialog {
             +"Its full licence is in the app's third-party licences and in bbport/mako-fg/LICENSE.",0.7f);
         note(box,"Shows 2-4 frames per game frame and raises the screen's refresh rate to the FPS limit times that (every "
             +"frame is shown for one refresh, as with VSync). Replaces FSR 3.1 frame generation. Changes apply at once "
-            +"while you play. At the 30 FPS limit, the smoother frame timing applies after the next start of the game; "
-            +"until then the game keeps its own timing.",0.7f);
+            +"while you play. The FPS limit (Graphics settings) counts the game's own frames only. Generated frames cost GPU "
+            +"time: if the game falls below its limit, a lighter model (LSFG 3.1) or a lower flow scale helps.",0.7f);
 
         // The three models are one choice (the dll row between them keeps them out of a RadioGroup).
         // LSFG 4.0 has one model, in full precision: performance mode and FP16 are grayed out for it (their values are

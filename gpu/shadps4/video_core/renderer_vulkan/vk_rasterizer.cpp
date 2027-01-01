@@ -45,6 +45,7 @@
 #include "video_core/renderer_vulkan/vk_gpu_labels.h"
 #include "video_core/renderer_vulkan/vk_indirect_guard.h"
 #include "video_core/renderer_vulkan/vk_occlusion.h"
+#include "video_core/renderer_vulkan/vk_visibility.h"
 #include "video_core/renderer_vulkan/vk_timestamps.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -319,7 +320,64 @@ bool Rasterizer::DrawHasNoEffect(const GraphicsPipeline* pipeline, const RenderS
     return true;
 }
 
+Visibility::Box Rasterizer::JudgeTestBox(const GraphicsPipeline* pipeline) const {
+    // BB_CULL_TRACE=N (diagnostics): the first N boxes, with the constant buffers they come from.
+    static std::atomic<s64> trace{[] {
+        const char* env = std::getenv("BB_CULL_TRACE");
+        return env ? std::strtoll(env, nullptr, 10) : 0ll;
+    }()};
+    const bool traced = trace.load(std::memory_order_relaxed) > 0 && trace.fetch_sub(1) > 0;
+    const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
+    const auto& viewport = Regs().viewports[0];
+    const float width = std::abs(viewport.xscale * 2), height = std::abs(viewport.yscale * 2);
+    // Three half axes and the centre: 64 bytes of constants, the only ones of that size.
+    constexpr u32 BoxBytes = 16 * sizeof(float);
+    auto result = Visibility::Box::Near;
+    for (const auto& resource : vs.buffers) {
+        if (resource.IsSpecial() || resource.is_written) {
+            continue;
+        }
+        const AmdGpu::Buffer sharp = resource.GetSharp(vs);
+        if (traced) {
+            std::printf("Visibility test: vs %08x, viewport %.0fx%.0f, %u indices, constants at "
+                        "%#llx, %u bytes\n",
+                        u32(vs.pgm_hash), width, height, Regs().num_indices,
+                        (unsigned long long)sharp.base_address, sharp.GetSize());
+        }
+        if (sharp.GetSize() != BoxBytes || sharp.base_address <= 1) {
+            continue;
+        }
+        std::array<float, 16> box;
+        Core::Memory::Instance()->ReadBacking(sharp.base_address, box.data(), BoxBytes);
+        // Narrower than this many pixels of the reduced scene, the jitter decides what it covers.
+        static const float min_pixels = [] {
+            const char* env = std::getenv("BB_CULL_MIN_PIXELS");
+            return env ? std::strtof(env, nullptr) : 4.0f;
+        }();
+        result = Visibility::Judge(box, width, height, min_pixels);
+        if (traced) {
+            std::printf("  axes (%.3g %.3g %.3g %.3g) (%.3g %.3g %.3g %.3g) (%.3g %.3g %.3g %.3g) "
+                        "centre (%.3g %.3g %.3g %.3g): %s\n",
+                        box[0], box[1], box[2], box[3], box[4], box[5], box[6], box[7], box[8],
+                        box[9], box[10], box[11], box[12], box[13], box[14], box[15],
+                        result == Visibility::Box::Measure ? "measured"
+                        : result == Visibility::Box::Near  ? "near"
+                        : result == Visibility::Box::Small ? "small"
+                                                           : "edge");
+        }
+        break;
+    }
+    return result;
+}
+
 bool Rasterizer::OcclusionEvent(VAddr address, u32 pairs) {
+    if (VisibilityTests::Wanted() && !OcclusionTranslated() && pairs != 0) {
+        if (!visibility) {
+            visibility = std::make_unique<VisibilityTests>(instance, scheduler);
+        }
+        visibility->Event(address, pairs);
+        return true;
+    }
     if (!OcclusionTranslated() || pairs == 0) {
         return false;
     }
@@ -1956,16 +2014,28 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         .program = {vs_info.ProgramBase(), ps_info ? ps_info->ProgramBase() : 0},
         .count = {num_indices, num_instances, 0},
     };
+    const bool tested = visibility && visibility->Testing();
     if (!DrawHasNoEffect(pipeline, state)) {
+        // bbport BB_CULL_HIDDEN: the box of a visibility test, its samples counted.
+        const auto query =
+            tested ? visibility->Measure(JudgeTestBox(pipeline)) : std::nullopt;
         scheduler.RecordCrumb(crumb, [=](vk::CommandBuffer cmdbuf) {
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+            if (query) {
+                cmdbuf.beginQuery(query->pool, query->slot, {});
+            }
             if (is_indexed) {
                 cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex),
                                    first_instance);
             } else {
                 cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
             }
+            if (query) {
+                cmdbuf.endQuery(query->pool, query->slot);
+            }
         });
+    } else if (tested) {
+        visibility->Unmeasured();
     }
     if (FrameCapture::Active()) {
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -2029,6 +2099,9 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_indexed,
                                     const IndirectDraw& indirect) {
     buffer_cache.NewPacket();
+    if (visibility && visibility->Testing()) {
+        visibility->Unmeasured();
+    }
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
@@ -3694,7 +3767,29 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     BB_SECTION(BindTextures);
     const u32 first_image_idx = image_infos.size();
     TextureSet* set_slot = nullptr;
-    if (!on_helper && BindTexturesFromSet(stage, prepared, first_image_idx, barrier, set_slot)) {
+    const AmdGpu::Image* sharps = prepared ? prepared->image_sharps : nullptr;
+    const u64* hashes = prepared ? prepared->image_hashes : nullptr;
+    // bbport (BB_TEXTURE_SET_ALL, on by default; 0: prepared draws only, as before): a draw the
+    // preparation workers did not reach in time (a third to half of them on the Thor) gets its
+    // T#s and their hashes here, so that it can use the texture set memo as well.
+    static const bool memo_for_all = [] {
+        const char* env = std::getenv("BB_TEXTURE_SET_ALL");
+        return !env || env[0] != '0';
+    }();
+    std::array<AmdGpu::Image, TextureSet::MaxImages> read_sharps;
+    std::array<u64, TextureSet::MaxImages> read_hashes;
+    const bool memo_fits = !on_helper && TextureSetFits(stage);
+    if (!prepared && memo_fits && memo_for_all && !BbToggle::Experiment(256)) {
+        for (u32 i = 0; i < stage.images.size(); ++i) {
+            read_sharps[i] = stage.images[i].GetSharp(stage);
+            read_hashes[i] = ImageDescHash(read_sharps[i], stage.images[i]);
+        }
+        sharps = read_sharps.data();
+        hashes = read_hashes.data();
+        ++texture_sets_unprepared;
+    }
+    if (memo_fits && hashes &&
+        BindTexturesFromSet(stage, hashes, first_image_idx, barrier, set_slot)) {
         // Descriptor writes: one per image (no mip arrays in a memoized set).
         for (u32 i = 0; i < stage.images.size(); ++i) {
             auto& set_write = set_writes[write_index++];
@@ -3726,8 +3821,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
 
     for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
         const auto& image_desc = stage.images[image_index];
-        const auto tsharp =
-            prepared ? prepared->image_sharps[image_index] : image_desc.GetSharp(stage);
+        const auto tsharp = sharps ? sharps[image_index] : image_desc.GetSharp(stage);
         // bbport: a hash lookup per texture per draw for a diagnostic only.
         static const bool warn_meta = std::getenv("BB_WARN_META_TEXTURE") != nullptr;
         if (warn_meta && texture_cache.IsMeta(tsharp.Address())) {
@@ -3769,8 +3863,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                                      mip_fallback_mode == Shader::MipStorageFallbackMode::None;
 
         auto& desc_entry =
-            prepared ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
-                     : CachedImageDescEntry(tsharp, image_desc);
+            hashes ? CachedImageDescEntry(tsharp, image_desc, hashes[image_index])
+                   : CachedImageDescEntry(tsharp, image_desc);
         // BB_SCENE_DEBUG: proxied scene targets this binding reads at the native size, and why.
         const auto debug_native = [&](const VideoCore::Image& image) {
             if (!scene_debug_frame || proxy_candidate || !image.scene_proxy) return;
@@ -4062,19 +4156,21 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
     return sig;
 }
 
-bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
-                                     u32 first_image_idx, bool& barrier, TextureSet*& slot) {
-    const u32 count = static_cast<u32>(stage.images.size());
-    if (!prepared || count == 0 || count > TextureSet::MaxImages ||
+bool Rasterizer::TextureSetFits(const Shader::Info& stage) {
+    if (stage.images.empty() || stage.images.size() > TextureSet::MaxImages ||
         BbToggle::Disabled(BbToggle::TextureSetMemo) || FrameCapture::Active()) {
         return false;
     }
-    for (const auto& image : stage.images) {
-        if (image.is_written || image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
-            return false;
-        }
-    }
-    u64 key = XXH3_64bits_withSeed(prepared->image_hashes, count * sizeof(u64),
+    return std::ranges::none_of(stage.images, [](const auto& image) {
+        return image.is_written ||
+               image.mip_fallback_mode != Shader::MipStorageFallbackMode::None;
+    });
+}
+
+bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const u64* hashes,
+                                     u32 first_image_idx, bool& barrier, TextureSet*& slot) {
+    const u32 count = static_cast<u32>(stage.images.size());
+    u64 key = XXH3_64bits_withSeed(hashes, count * sizeof(u64),
                                    reinterpret_cast<u64>(&stage));
     key |= 1; // 0 marks an empty slot
     auto& set = texture_sets[key % texture_sets.size()];
@@ -4083,8 +4179,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     const bool match = set.key == key && set.stage == &stage && set.count == count &&
                        set.generation == generation &&
                        set.scene_generation == scene_targets->Generation() &&
-                       std::equal(set.hashes.begin(), set.hashes.begin() + count,
-                                  prepared->image_hashes);
+                       std::equal(set.hashes.begin(), set.hashes.begin() + count, hashes);
     if (!match) {
         ++texture_set_why[set.key != key ? 0 : set.generation != generation ? 1 : 3];
         ++texture_set_misses;
@@ -4092,7 +4187,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         set.stage = &stage;
         set.count = 0;
         set.generation = ~0ull;
-        std::copy_n(prepared->image_hashes, count, set.hashes.begin());
+        std::copy_n(hashes, count, set.hashes.begin());
         return false;
     }
     // Every image still has the backing its view belongs to and needs no refresh.
@@ -4154,11 +4249,12 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     const bool memo_on = !BbToggle::Disabled(BbToggle::RenderStateMemo) && !FrameCapture::Active();
     if (BbStats::enabled && ((begin_memo_hits + begin_memo_misses) & 0x3FFFF) == 0x3FFFF) {
         std::printf("Render state memo: %llu hits, %llu misses; texture sets: %llu hits, %llu "
-                    "misses\n",
+                    "misses (%llu lookups of unprepared draws)\n",
                     static_cast<unsigned long long>(begin_memo_hits),
                     static_cast<unsigned long long>(begin_memo_misses),
                     static_cast<unsigned long long>(texture_set_hits),
-                    static_cast<unsigned long long>(texture_set_misses));
+                    static_cast<unsigned long long>(texture_set_misses),
+                    static_cast<unsigned long long>(texture_sets_unprepared));
         std::printf("  texture set misses: other key %llu, generation %llu, image check %llu, "
                     "other %llu\n",
                     (unsigned long long)texture_set_why[0], (unsigned long long)texture_set_why[1],
@@ -4168,6 +4264,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         proxy_samples = 0;
         texture_set_why = {};
         begin_memo_hits = begin_memo_misses = texture_set_hits = texture_set_misses = 0;
+        texture_sets_unprepared = 0;
     }
     BeginSignature signature;
     if (memo_on) {

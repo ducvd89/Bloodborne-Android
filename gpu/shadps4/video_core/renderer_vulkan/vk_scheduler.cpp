@@ -798,6 +798,7 @@ void Scheduler::SignalAfterHostCopies(std::function<void()> signal) {
     // A direct segment queues it too: signals queued before it must not be overtaken.
     if (!IsRecordingDeferred() && !direct_segment) {
         WaitHostCopies();
+        WaitDeferredSignals(); // recording was deferred until now (a live switch): still in order
         signal();
         return;
     }

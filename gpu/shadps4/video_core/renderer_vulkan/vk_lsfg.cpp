@@ -387,7 +387,7 @@ void Lsfg::LogPrecision() {
         break;
     case BB_LSFG_SET_MAKO_EXPERIMENTAL:
         shader_set_name = "MAKO-FG";
-        std::printf("Bloodframe: MAKO-FG V1.24 blend, Bloodframe motion (%s)\n", reason);
+        std::printf("Bloodframe: MAKO-FG V1.34 blend, Bloodframe motion (%s)\n", reason);
         break;
     default: // BB_LSFG_SET_FP32_DXBC
         shader_set_name = "FP32-DXBC";

@@ -28,6 +28,7 @@
 #include "common/debug.h"
 #include "common/thread.h"
 #include "core/debug_state.h"
+#include "bbport_live.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/videoout/driver.h"
@@ -110,19 +111,37 @@ void VideoOutDriver::RunPresenter(std::function<void()> work, bool if_idle) {
 
 void VideoOutDriver::SwapThread(std::stop_token token) {
     Common::SetCurrentThreadName("bb:Present");
+    using Clock = std::chrono::steady_clock;
+    // With frame generation the frames of a flip go to the screen one by one (Presenter::HandOver). Only
+    // this thread may do that: the presenter's screen buffers belong to the thread that presents.
+    auto due = Clock::time_point::max();
     while (true) {
         std::function<void()> work;
         {
             std::unique_lock lock{swap_mutex};
-            swap_busy = false;
-            if (!swap_cv.wait(lock, token, [this] { return !swap_queue.empty(); })) {
+            const auto queued = [this] { return !swap_queue.empty(); };
+            const bool waiting = due != Clock::time_point::max();
+            swap_busy = waiting; // (no redraw of the last frame in between)
+            if (waiting) {
+                swap_cv.wait_until(lock, token, due, queued);
+            } else {
+                swap_cv.wait(lock, token, queued);
+            }
+            if (token.stop_requested()) {
                 return;
             }
-            work = std::move(swap_queue.front());
-            swap_queue.pop_front();
-            swap_busy = true;
+            if (!swap_queue.empty()) {
+                work = std::move(swap_queue.front());
+                swap_queue.pop_front();
+                swap_busy = true;
+            }
         }
-        work();
+        if (work) {
+            work();
+        } else {
+            presenter->HandOver();
+        }
+        due = presenter->HandOverDue();
     }
 }
 
@@ -1276,9 +1295,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         const char* env = std::getenv("BB_PACE_CATCHUP");
         return env && env[0] == '1';
     }();
-    const u32 frame_limit = EmulatorSettings.GetFrameLimit();
-    const auto frame_period = frame_limit ? std::chrono::nanoseconds(1000000000 / frame_limit)
-                                          : std::chrono::nanoseconds(0);
+    u32 frame_limit = EmulatorSettings.GetFrameLimit();
+    std::chrono::nanoseconds frame_period{frame_limit ? 1000000000 / frame_limit : 0};
     auto next_flip = std::chrono::steady_clock::now();
     const auto next_slot = [&](std::chrono::steady_clock::time_point slot,
                                std::chrono::steady_clock::time_point at) {
@@ -1303,8 +1321,23 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // next vblank tick.
     const bool immediate_flips = frame_limit != 0 || EmulatorSettings.IsUncappedVblank();
 
+    // Generated frames waiting for their time on screen: the swap thread's, when there is one.
+    const auto hand_over_due = [this] {
+        return separate_swap ? std::chrono::steady_clock::time_point::max() : presenter->HandOverDue();
+    };
+
     while (!token.stop_requested()) {
         timer.Start();
+        if (!separate_swap) {
+            presenter->HandOver();
+        }
+        BbLive::Poll();
+        if (const u32 limit = EmulatorSettings.GetFrameLimit(); limit != frame_limit) {
+            frame_limit = limit;
+            frame_period = std::chrono::nanoseconds(limit ? 1000000000 / limit : 0);
+            next_flip = std::chrono::steady_clock::now();
+            std::printf("VideoOut: frame limit %u FPS\n", limit);
+        }
         const auto tick_deadline = std::chrono::steady_clock::now() + vblank_period;
 
         if (DebugState.IsGuestThreadsPaused()) {
@@ -1367,9 +1400,15 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         while (!token.stop_requested()) {
             {
                 std::unique_lock lk{mutex};
-                if (!request_cv.wait_until(lk, tick_deadline,
+                const auto due = hand_over_due();
+                if (!request_cv.wait_until(lk, std::min(tick_deadline, due),
                                            [&] { return !requests.empty(); })) {
-                    break; // next vblank
+                    if (due >= tick_deadline) {
+                        break; // next vblank
+                    }
+                    lk.unlock();
+                    presenter->HandOver();
+                    continue;
                 }
             }
             if (std::chrono::steady_clock::now() < next_flip) {
@@ -1385,6 +1424,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 Flip(request);
                 FRAME_END;
             }
+        }
+        if (const auto due = hand_over_due(); due < tick_deadline) {
+            std::this_thread::sleep_until(due);
+            presenter->HandOver();
         }
         std::this_thread::sleep_until(tick_deadline);
     }

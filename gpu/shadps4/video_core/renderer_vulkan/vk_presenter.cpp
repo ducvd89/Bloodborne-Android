@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "bbport_toggles.h"
 #include "common/debug.h"
 #include "common/elf_info.h"
 #include "common/io_file.h"
@@ -14,6 +15,7 @@
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "bbport_game_menu.h"
+#include "bbport_live.h"
 #include "bbport_overlay.h"
 #include "bbport_timeline.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
@@ -570,9 +572,11 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
         });
         render_frame(gen, gen_view, {generated.width, generated.height});
+        BbOverlay::NoteGeneratedFrame();
         generated_frame = gen;
     }
     render_frame(frame, image_view, image_size);
+    BbOverlay::NoteGameFrame();
     BbTimeline::Note(BbTimeline::PipeTask, 5, frame->ready_tick);
 
     // bbport: the GPU command thread runs at most BB_FRAMES_AHEAD (default 1) guest frames
@@ -714,8 +718,30 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         return;
     }
 #ifdef __ANDROID__
+    HandOver(true); // the last frame's, if this one comes early: in order, no buffer held below
+    static const bool frame_stats = std::getenv("BB_FRAME_STATS") != nullptr;
+    if (frame_stats) {
+        static auto since = std::chrono::steady_clock::now();
+        static u32 frames = 0;
+        ++frames;
+        if (const auto now = std::chrono::steady_clock::now(); now - since >= std::chrono::seconds(5)) {
+            std::printf("Screen buffers: %u; generated frames left out: %u of %u; per frame: waited %.1f ms for a buffer, the game %.1f ms for "
+                        "a frame and %.1f ms for its last use\n",
+                        swapchain.GetImageCount(), std::exchange(lsfg_skipped, 0u),
+                        lsfg ? frames * (lsfg->Multiplier() - 1) : 0u, swapchain.TakeWaitMs() / frames,
+                        double(frame_wait_us.exchange(0)) / 1000.0 / frames,
+                        double(fence_wait_us.exchange(0)) / 1000.0 / frames);
+            since = now;
+            frames = 0;
+        }
+    }
     // bbport: a change of the app's Lossless Scaling settings applies here, between two frames.
     PollLsfgState();
+    // VSync changed in the app's settings: its presentation mode follows.
+    if (static bool vsync = BbLive::Vsync(); vsync != BbLive::Vsync()) {
+        vsync = BbLive::Vsync();
+        ApplyLsfgOutputMode();
+    }
 #endif
     // bbport: BB_LSFG_LATENCY (vk_frame_latency.h): a game frame's steps from here on.
     const u64 latency_id = is_game_frame && !is_reusing_frame ? frame->latency_id : 0;
@@ -748,7 +774,6 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         SetExpectedGameSize(s32(extent.width), s32(extent.height));
         if (frame->width == expected_frame_width && frame->height == expected_frame_height &&
             PresentWithLsfg(frame, latency_id)) {
-            FrameLatency::Finish(latency_id, lsfg ? lsfg->Multiplier() : 0);
             free_frame();
             DebugState.IncFlipFrameNum();
             return;
@@ -1085,6 +1110,13 @@ bool Presenter::PresentWithLsfg(Frame* frame, u64 latency_id) {
     u32 held_count = 0;
     const u32 buffer_set = swapchain.Generation();
     for (int i = 0; i < generated; ++i) {
+        // The screen is behind: its buffers are still waiting to be shown. Waiting for one here would hold
+        // the game back, hand this cycle over late and keep the screen behind. A generated frame can be
+        // left out, and that refresh lets the screen catch up. Two buffers: this frame's and the real one's.
+        if (!BbToggle::Experiment(8192) && !swapchain.IdleBuffersWithin(2, 4)) {
+            lsfg_skipped += u32(generated - i);
+            break;
+        }
         const Lsfg::Output& output = lsfg->GetOutput(i);
         if (!SubmitToSwapchain({.image = output.image,
                                 .width = frame->width,
@@ -1095,6 +1127,7 @@ bool Presenter::PresentWithLsfg(Frame* frame, u64 latency_id) {
             break; // no buffer: the rest of the cycle's generated frames are not shown
         }
         lsfg->OutputSubmitted(u32(i), last_present_tick);
+        BbOverlay::NoteGeneratedFrame();
         if (i == 0) {
             FrameLatency::WatchTimeline(latency_id, FrameLatency::Stage::GenReady, instance.GetDevice(),
                                         present_scheduler.GetWorkSemaphore()->Handle(), last_present_tick);
@@ -1117,20 +1150,40 @@ bool Presenter::PresentWithLsfg(Frame* frame, u64 latency_id) {
         std::clamp(lsfg->FrameIntervalMs() / double(generated + 1), 2.0, 60.0);
     const auto base = Clock::now();
     for (u32 k = 0; k < held_count; ++k) {
-        if (k > 0 && lsfg->Paced()) {
-            std::this_thread::sleep_until(base + std::chrono::microseconds(s64(spacing_ms * 1000.0 * k)));
+        paced[k] = {held[k], lsfg->Paced() ? base + std::chrono::microseconds(s64(spacing_ms * 1000.0 * k))
+                                           : base};
+    }
+    paced_next = 0;
+    paced_count = held_count;
+    paced_buffers = buffer_set;
+    paced_multiplier = lsfg->Multiplier();
+    paced_latency_id = latency_id;
+    HandOver();
+    return true;
+}
+
+void Presenter::HandOver(bool all) {
+    while (paced_next < paced_count) {
+        if (swapchain.Generation() != paced_buffers) {
+            paced_next = paced_count; // the buffers were made again: these are gone with them
+            return;
         }
-        swapchain.SelectImage(held[k]);
-        SendToApp(); // (it makes the buffers again when it must: the held rest is void then)
-        if (latency_id && (k == 0 || k + 1 == held_count)) {
-            FrameLatency::Mark(latency_id, real_queued && k + 1 == held_count ? FrameLatency::Stage::RealHanded
-                                                                               : FrameLatency::Stage::GenHanded);
+        const PacedFrame& next = paced[paced_next];
+        if (!all && std::chrono::steady_clock::now() < next.due) {
+            return;
         }
-        if (swapchain.Generation() != buffer_set) {
-            break;
+        swapchain.SelectImage(next.buffer);
+        SendToApp(); // (it makes the buffers again when it must)
+        const bool first = paced_next == 0;
+        const bool last = ++paced_next == paced_count;
+        if (first || last) {
+            FrameLatency::Mark(paced_latency_id, last ? FrameLatency::Stage::RealHanded
+                                                      : FrameLatency::Stage::GenHanded);
+        }
+        if (last) {
+            FrameLatency::Finish(paced_latency_id, paced_multiplier);
         }
     }
-    return true;
 }
 #endif
 
@@ -1139,6 +1192,7 @@ Frame* Presenter::GetRenderFrame(bool capped) {
     // Wait for free presentation frames
     Frame* frame;
     {
+        const auto wait_start = std::chrono::steady_clock::now();
         std::unique_lock lock{free_mutex};
         // bbport: with frame generation on, a game frame also waits while frames_cap are out: the
         // present thread does more per frame then, and frames queued for it are frames of latency.
@@ -1147,6 +1201,8 @@ Frame* Presenter::GetRenderFrame(bool capped) {
             return !free_queue.empty() && (cap == 0 || present_frames.size() - free_queue.size() < cap);
         });
         LOG_DEBUG(Render_Vulkan, "Got render frame, remaining {}", free_queue.size() - 1);
+        frame_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - wait_start).count();
 
         // Take the frame from the queue
         frame = free_queue.front();
@@ -1162,6 +1218,7 @@ Frame* Presenter::GetRenderFrame(bool capped) {
     };
 
     // Wait for the presentation to be finished so all frame resources are free
+    const auto fence_start = std::chrono::steady_clock::now();
     while (wait() != vk::Result::eSuccess) {
         if (result == vk::Result::eErrorDeviceLost) {
             Breadcrumbs::ReportDeviceLost("waiting for a frame");
@@ -1173,6 +1230,9 @@ Frame* Presenter::GetRenderFrame(bool capped) {
             continue;
         }
     }
+
+    fence_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                         std::chrono::steady_clock::now() - fence_start).count();
 
     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
         frame->is_hdr != swapchain.GetHDR()) {

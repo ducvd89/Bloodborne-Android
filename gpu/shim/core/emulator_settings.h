@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include "bbport_live.h"
 #include "common/types.h"
 
 enum GpuReadbacksMode : int { Disabled, Relaxed, Precise };
@@ -50,8 +51,7 @@ public:
     }
     /// Frames per second the present thread lets through; 0 = no limit (BB_FPS_LIMIT).
     u32 GetFrameLimit() {
-        static const u32 value = u32(std::max(0L, Number("BB_FPS_LIMIT", 0)));
-        return value;
+        return BbLive::FrameLimit(); // it can change while the game runs
     }
     bool IsCopyGpuBuffers() { static const auto value = Flag("BB_COPY_GPU_BUFFERS", false); return value; }
     bool IsDirectMemoryAccessEnabled() { static const auto value = Flag("BB_DIRECT_MEMORY_ACCESS", false); return value; }

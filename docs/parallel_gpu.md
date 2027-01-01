@@ -377,6 +377,8 @@ state.
   recording thread, 1 << 42 WriteData/DmaData/special draws/flip IRQ on stage B, 1 << 36 constant
   ring. `Frame stats` add a `Draw pipe` line: draws, drains that waited and why, stage A waiting,
   stage B busy.
+- `BB_FRAME_HANDOVER` (on by default): stage A hands the end of a frame to stage B; `0`: it waits
+  for stage B at the end of each frame, as before.
 
 Results (Hunter's Nightmare, standing, FSR 4, `BB_FPS_LIMIT=0`, A/B in one run):
 
@@ -481,6 +483,7 @@ requires the same image registry generation, the same backings, no rebind, image
 no render-target feedback and no upscaler redirect; it then only redoes the per-draw effects
 (found tick, binding flags, bound list, layout transition, usage) and writes the descriptors.
 84% hits; 128.6 vs 121.8 FPS (+5.6%); screenshots on/off within the scene's own noise.
+`BB_TEXTURE_SET_ALL` (on by default): every draw may use the memo; `0`: only draws prepared ahead.
 
 ### Copy shader merge distance
 

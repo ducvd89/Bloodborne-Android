@@ -292,6 +292,8 @@ esac
 # (BB_PRESENT_MODE) while frame generation runs, so BB_VSYNC is the setting alone. BB_VSYNC=0/1 in
 # bionic-local.sh overrides.
 if [ "$(setting vsync)" = 1 ]; then export BB_VSYNC=1; else export BB_VSYNC=0; fi
+# Settings the app changes while the game runs (gpu/shim/bbport_live.h); what it holds is in bbport.ini already.
+export BB_LIVE_FILE="$base/live.state"; rm -f "$BB_LIVE_FILE"
 # Texture quality (texture_quality: full, half, quarter, auto; auto when missing): big mipmapped textures leave out
 # their top levels (half: one, quarter: two), which saves memory and bandwidth. Auto is half on a phone with 12 GB of
 # RAM or less, else full (libbbgpu resolves auto the same way when BB_TEXTURE_QUALITY is not set). BB_TEXTURE_QUALITY
@@ -376,7 +378,7 @@ export BB_FAILED_SHADER_DIR="$base/logs/failed-shaders"
 # ---- Debug options (Debug options in the app menu; bbport.ini debug_* keys, a missing key is its default) ----
 # Write-fault tracking: how the game's writes to GPU memory are tracked. Only the non-default values are
 # exported; bionic-local.sh (below) and the environment can still override them.
-dbg_prepare=on; dbg_drain=on; dbg_lock=on; dbg_stats=off; dbg_profile=off; dbg_v2=off
+dbg_prepare=on; dbg_drain=on; dbg_lock=on; dbg_stats=off; dbg_profile=off; dbg_v2=off; dbg_cull=off
 if [ "$(setting debug_fault_prepare)" = 0 ]; then export BB_FAULT_PREPARE=0; dbg_prepare=off; fi
 if [ "$(setting debug_fault_smart_drain)" = 0 ]; then export BB_FAULT_DRAIN=always; dbg_drain=off; fi
 if [ "$(setting debug_fault_sleep_lock)" = 0 ]; then export BB_FAULT_SPINLOCK=1; dbg_lock=off; fi
@@ -395,10 +397,14 @@ else
 fi
 # Shader translator v2, compute shaders only (on by default since 2.5.2; a GPU without 64-lane compute keeps the old one).
 if [ "$(setting debug_shader_v2)" != 0 ]; then export BB_SHADER_V2=on; dbg_v2=on; fi
+# Skip hidden objects (on by default; cull_hidden=0: off): the game's tests for groups of objects behind walls are measured on
+# the GPU instead of always answered "visible". BB_CULL_HIDDEN already set (0 or 1) wins.
+if [ -z "${BB_CULL_HIDDEN:-}" ] && [ "$(setting cull_hidden)" != 0 ]; then export BB_CULL_HIDDEN=1; fi
+case "${BB_CULL_HIDDEN:-}" in 1*) dbg_cull=on ;; esac
 # Diagnostics (off by default).
 if [ "$(setting debug_frame_stats)" = 1 ]; then export BB_FRAME_STATS=1; dbg_stats=on; fi
 if [ "$(setting debug_gpu_profile)" = 1 ]; then export BB_GPU_PROFILE=1; dbg_profile=on; fi
-echo "Debug: fault prepare $dbg_prepare, smart drain $dbg_drain, sleeping lock $dbg_lock, FIFO VRAM copies $dbg_fifo, shader v2 $dbg_v2, frame stats $dbg_stats, GPU profile $dbg_profile"
+echo "Debug: fault prepare $dbg_prepare, smart drain $dbg_drain, sleeping lock $dbg_lock, FIFO VRAM copies $dbg_fifo, shader v2 $dbg_v2, skip hidden objects $dbg_cull, frame stats $dbg_stats, GPU profile $dbg_profile"
 # ---- Online play ----
 # The app (OnlineSettings.java, Menu -> Online) passes BB_ONLINE=1 and the chosen pool's variables in this process's environment
 # (BB_NET_GEN=20, BB_NET_DEVICE_ID, BB_USER_NAME, BB_ONLINE_LOG=1 for the detailed log, BB_NET_BACKEND=thd for The Hunter's Dream, BB_SHADNET_* / BB_BBSC / BB_COMMUNITY_SERVER for Seamless Hunt,

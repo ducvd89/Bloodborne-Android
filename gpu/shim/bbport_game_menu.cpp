@@ -600,6 +600,12 @@ void PatchImage(unsigned char* image, std::uint64_t size) {
 }
 
 
+void Reload() {
+    if (values_valid) {
+        LoadValues();
+    }
+}
+
 void Poll() {
     if (!values_valid) {
         return;

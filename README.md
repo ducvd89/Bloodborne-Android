@@ -23,7 +23,9 @@
 
 A port of Bloodborne (PS4, **v1.09**), not an emulator. Experimental. You need your own copy of the game.
 
-> **New in 2.5.3: less smearing with GSR 2, and controller opacity.** Hats, heads and weapons no longer smear while you move, and brick lines and walls jiggle less while the camera moves. **Menu → Controls → Controller opacity** makes the on-screen buttons fainter. On chips with three kinds of CPU cores each thread now stays on the cores that suit it: the AYN Thor runs about 4-5 °C cooler (Graphics settings, under the CPU cores, turns it off). No native code rebuild is needed from 2.5.2; from an older version the app asks for it once. Updates in place from 2.5.2.
+> **New in 2.5.4: hidden objects are skipped, and settings that change without a restart.** Groups of objects behind walls are no longer drawn, as on the PS4, and the end of each frame no longer stops the drawing threads: less work for the phone. In **Graphics settings** the FPS limit, VSync, sharpening, the FPS counter and the switch between GSR 2 and FSR 3.1 apply at once. The FPS counter shows the game's own frames, with a second line for frame generation. MAKO-FG is updated to V1.34. The CPU core choice moved to **Debug options**. No native code rebuild is needed from 2.5.2 or 2.5.3.
+
+> **New in 2.5.3: less smearing with GSR 2, and controller opacity.** Hats, heads and weapons no longer smear while you move, and brick lines and walls jiggle less while the camera moves. **Menu → Controls → Controller opacity** makes the on-screen buttons fainter. On chips with three kinds of CPU cores each thread now stays on the cores that suit it: the AYN Thor runs about 4-5 °C cooler (Debug options, under the CPU cores, turns it off). No native code rebuild is needed from 2.5.2; from an older version the app asks for it once. Updates in place from 2.5.2.
 
 > **New in 2.5.2: no more sinking into the ground, and a new shader translator.** Model detail goes back to **Game default** once with this update: "Lowest", the default until now, could draw the ground above the one you walk on. The new shader translator (v2) is on for the game's compute shaders: **if the game crashes or stays black, turn off Menu → Debug options → Shader translator v2.** A rare freeze while loading now repairs itself. After this update the app asks you to **rebuild the native code once**, as in 2.5.1. Updates in place from 2.5.1.
 
@@ -126,7 +128,7 @@ On ColorOS / OxygenOS a "Security warning" may appear at launch: tap **Got it**.
 Swipe in from the left edge or press Back.
 
 - **Game**: Back to game, **Pause game** / Play game, Game settings (game language, skip intros and the online screen, free camera, debug menu), Cheats, Mods, **Hunter's Atlas** (map on/off, second screen or floating mini map, opacity, size, footprint size), **Online** (server, account, connection test), **Native CPU** (status of the native code, **Rebuild on this phone**, import it).
-- **Graphics**: aspect ratio, resolution, upscaler, FPS limit, effects; **Bloodframe**; GPU driver.
+- **Graphics**: aspect ratio, resolution, upscaler, FPS limit (the game's own frames; frame generation multiplies them: 30 with 2× shows 60), effects; **Bloodframe**; GPU driver.
 - **Controls**: on-screen controller, its layout (also moves and resizes the mini map) and its opacity, **Remap buttons** for gamepads, controller vibration on/off. Drag outside the buttons to turn the camera.
 - **Storage**: game folder, back up and restore saves.
 - **App**: Report a problem, Check for updates, Debug options (turn off unified memory if you see new glitches or crashes).
@@ -145,6 +147,7 @@ The defaults are tuned on the AYN Thor: **GSR 2 Performance** at 1080p output (a
 - **Model detail**: "Lowest" draws distant models from their roughest version and keeps near ones whole; "Lower" takes every model one step down, near ones too.
 - **Above 1080p** uses much more memory: stay at 1080p or below with less than 12 GB of RAM.
 - **Keep game speed when FPS drops** (on): the game keeps its speed down to 20 FPS. Turn it off if physics misbehave.
+- **Skip hidden objects** (Menu → Debug options, on; `cull_hidden=0` in `bbport.ini` or `BB_CULL_HIDDEN=0` turns it off): groups of objects the game finds hidden behind walls are not drawn, as on the PS4. Turn it off if objects appear late or flicker.
 
 ## Bloodframe
 
@@ -152,7 +155,7 @@ Bloodframe is this port's frame generation engine ([ducvd89/bloodframe](https://
 
 - **Lossless Scaling (LSFG 3.1)**, the default, with the shaders from your own `Lossless.dll`; the page can download it through Steam sign-in. The `Lossless.dll` of Lossless Scaling 3.3 or newer has no ready-made SPIR-V shaders, so LSFG 3.1 then runs from shaders Bloodframe translates.
 - **Lossless Scaling (LSFG 4.0, experimental)**: needs the `Lossless.dll` of Lossless Scaling 3.3 or newer. It has one model (performance mode does not apply), and 3x and 4x cost little more than 2x. If it cannot start, LSFG 3.1 runs instead. Not tested on a device with this app yet.
-- **MAKO-FG (experimental, Bloodframe 2.0)**: no `Lossless.dll`. The app includes the MAKO-FG V1.24 model files, unchanged (about 100 KB, checked against fixed SHA-256 checksums): **MAKO FG by Eugenio Segala**, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), non-commercial use only. Bloodframe runs the released MAKO-FG blend with its own motion estimation, not the official MAKO-FG runtime. On the AYN Thor: 2× at about 34 real + 34 generated frames/s, about 4 ms of GPU time.
+- **MAKO-FG (experimental, Bloodframe 2.0)**: no `Lossless.dll`. The app includes the MAKO-FG V1.34 model files, unchanged (about 190 KB, checked against fixed SHA-256 checksums): **MAKO FG by Eugenio Segala**, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), non-commercial use only. Bloodframe runs the released MAKO-FG blend with its own motion estimation, not the official MAKO-FG runtime. On the AYN Thor: about 5 ms of GPU time per frame at 2×; with the FPS limit at 30 it held 30 real + 30 generated frames/s at a heavy spot.
 
 Recommended: **2×, performance mode on, FP16 on** (the defaults). Works best at 30 FPS or more. It works with any upscaler, and changes apply while you play. Details: [docs/ANDROID_LSFG.md](docs/ANDROID_LSFG.md).
 
@@ -206,5 +209,7 @@ More in [docs/ANDROID_THOR.md](docs/ANDROID_THOR.md). The Linux PC build: [bbpor
 Based on bbport by deadinside28 — https://github.com/deadinside28/bloodborne_pc
 
 [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc), [shadPS4](https://github.com/shadps4-emu/shadPS4), [ARM_bloodborne_pc](https://github.com/MaSieS4Fun/ARM_bloodborne_pc), [FEX-Emu](https://github.com/FEX-Emu/FEX) (its front end builds the native code in the Rebuild Tool; the CPUID model is ported from it, MIT), [fexdroid](https://github.com/cobrabm12/fexdroid), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [mesa-unified](https://github.com/whitebelyash/mesa-unified), [StevenMXZ's Turnip builds](https://github.com/StevenMXZ/Adreno-Tools-Drivers), [panvk-kbase-android](https://github.com/JICA98/panvk-kbase-android), [Snapdragon GSR](https://github.com/SnapdragonStudios/snapdragon-gsr) (Qualcomm, BSD-3-Clause), [FSR-Vulkan](https://github.com/FireBurn/FSR-Vulkan), [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) by PancakeTAS and [GameNative's fork](https://github.com/Ragnarok93/lsfg-vk-android), [GoldHEN cheats](https://github.com/GoldHEN/GoldHEN_Cheat_Repository) (Shiningami), [Hunter's Atlas](https://github.com/MikeTat1988/HuntersAtlas) by MikeTat1988 (live map, map generator and art, GPL-2.0), [BBSC](https://github.com/CLSAMG22/BBSC) (seamless co-op), [droogie/bbhost](https://github.com/droogie/bbhost) (The Hunter's Dream backend, GPL-3.0-or-later). Online servers run by [Seamless Hunt](https://seamlesshunt.com) and [The Hunter's Dream](https://thehuntersdream.com), who are not affiliated with this app.
+
+The idea of one query per measured draw (Skip hidden objects) comes from [Lantern Engine by Awaken](https://github.com/Awakenchan/LanternEngine): ideas were borrowed, the code is our own.
 
 Licensed under [GPL-3.0-or-later](LICENSE), with bbport's [additional terms](ADDITIONAL_TERMS.md) for the code taken from it after its 0.7 release (see [NOTICE](NOTICE)); third-party notices in [THIRD_PARTY_LICENSES.txt](tools/android/frontend/THIRD_PARTY_LICENSES.txt). Not affiliated with Sony Interactive Entertainment, FromSoftware, Qualcomm, Valve or the developers of Lossless Scaling.

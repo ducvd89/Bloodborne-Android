@@ -26,13 +26,13 @@ libbbgpu calls `bb_lsfg_init_v2` with `BB_LSFG_BACKEND_LSFG4`. `lsfg.state` and 
 
 The **Model** choice also offers **MAKO-FG (experimental)**. MAKO-FG needs no `Lossless.dll`:
 
-1. **The APK carries the model:** `LICENSE` and `model/{weights.bin,transport.spv,ops.spv,mixture.spv}` (about 100 KB), unchanged, in `assets/mako-fg/`.
+1. **The APK carries the model:** `LICENSE` and `model/{weights.bin,transport.spv,ops.spv,mixture.spv}` (about 190 KB), unchanged, in `assets/mako-fg/`.
    - At build time, `tools/android/fetch_mako_model.sh` downloads them from the model's Hugging Face release at a pinned revision and checks each against the SHA-256 of Bloodframe's `mako/release.json`. `build_frontend.sh` packs them; `BB_SKIP_MAKO=1` builds without them.
    - At start, the app copies them into `bbport/mako-fg/` and checks them again (`MakoModel.java`).
 2. **The licence:** **MAKO FG by Eugenio Segala**, CC BY-NC 4.0, non-commercial use only, plus its training data's non-commercial research-and-education condition, which passes to every user. It is shown on the Bloodframe page, and its full text is appended to the app's `THIRD_PARTY_LICENSES.txt`.
 3. **Apply:** like Lossless Scaling, it switches live. `lsfg.state` gains `model=lsfg|lsfg4|mako`, and bbport.ini gains `lsfg_model`.
 
-libbbgpu calls `bb_lsfg_init_v2` with `BB_LSFG_BACKEND_MAKO_EXPERIMENTAL` and the model folder (`BbLsfgState::FindMakoModel`: `BB_MAKO_MODEL` when it holds `weights.bin`, else `bbport/mako-fg/model`). The shared images are RGBA8, since MAKO-FG is SDR only. The log says `Bloodframe: MAKO-FG (experimental) x2, …` and `Bloodframe: MAKO-FG V1.24 blend, Bloodframe motion (…)`, and the stats line names the set `MAKO-FG`. A `libbloodframe.so` older than 2.0 has no `bb_lsfg_init_v2`, so frame generation stays off with a log line saying so.
+libbbgpu calls `bb_lsfg_init_v2` with `BB_LSFG_BACKEND_MAKO_EXPERIMENTAL` and the model folder (`BbLsfgState::FindMakoModel`: `BB_MAKO_MODEL` when it holds `weights.bin`, else `bbport/mako-fg/model`). The shared images are RGBA8, since MAKO-FG is SDR only. The log says `Bloodframe: MAKO-FG (experimental) x2, …` and `Bloodframe: MAKO-FG V1.34 blend, Bloodframe motion (…)`, and the stats line names the set `MAKO-FG`. A `libbloodframe.so` older than 2.0 has no `bb_lsfg_init_v2`, so frame generation stays off with a log line saying so.
 
 What it is: Bloodframe's own runtime runs the released MAKO-FG blend with Bloodframe's own motion estimation. Its parts are:
 - a luma pyramid, a coarse-to-fine search and a median filter;
@@ -115,7 +115,7 @@ What frame generation still adds is its own: the copy (~1.5 ms), the framegen on
 
 ## Pacing
 
-Generated frames only look right when each is shown for one refresh. With frame generation on, libbbgpu asks the app for FIFO presentation whatever the VSync setting says, and the app picks the display mode of FPS limit × multiplier when the panel has it (30 × 2: 60 Hz; 30 × 4, 40 × 3 or 60 × 2: 120 Hz), else the fastest one. The presentation needs the multiplier plus three swapchain buffers.
+Generated frames only look right when each is shown for one refresh. With frame generation on, libbbgpu asks the app for FIFO presentation whatever the VSync setting says, and the app picks the fastest display mode that is a whole multiple of FPS limit × multiplier (30 × 2, 30 × 4, 40 × 3 or 60 × 2: 120 Hz; 30 × 2 on a 60 Hz panel: 60 Hz), else the fastest one. A panel that runs at exactly the rate of the frames has no room to make up a missed refresh: the frames pile up in the app and the game waits for its buffers. When the panel is behind all the same, the presenter leaves the generated frame out instead of waiting. The presentation uses the multiplier plus four swapchain buffers.
 
 ### Live changes
 

@@ -50,7 +50,7 @@ typedef struct BbLsfgConfigV2 {
     int32_t backend;                 ///< BB_LSFG_BACKEND_*
     int32_t reserved;                ///< must be zero
     BbLsfgConfig config;             ///< dll_path may be NULL for experimental MAKO-FG
-    const char* model_path;          ///< verified MAKO-FG V1.24 model/ directory
+    const char* model_path;          ///< verified MAKO-FG V1.34 model/ directory
 } BbLsfgConfigV2;
 
 typedef struct BbLsfgInfo {

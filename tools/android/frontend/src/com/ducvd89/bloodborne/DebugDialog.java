@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.graphics.Typeface;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -28,6 +29,7 @@ final class DebugDialog {
         {"unified_memory","Unified memory","The game's buffers (vertex and index data) are shared with the GPU in place instead of copied: less RAM; textures stay copies. Adreno only; other GPUs and drivers that fail the start-up checks keep copies (see the log). Turn off if you see crashes or glitches.","1"},
         {"debug_vram_copy_queue","Free old GPU memory (FIFO)","Keeps GPU copies of game memory under a cap: once it is reached, throws away the oldest copies not used for 20 s, so memory stops growing on long sessions. Turn off if you see missing geometry or stutter.","1"},
         {"debug_shader_v2","Shader translator v2","The new translator for the game's compute shaders; a shader it cannot handle keeps the old one. Turn this off first if the game crashes, stays black or shows wrong lighting or effects.","1"},
+        {"cull_hidden","Skip hidden objects","The game's own tests for objects hidden behind walls are really measured on the GPU, as on the PS4, and hidden groups are not drawn: less work for the GPU and CPU. An object may appear a moment late when it comes into view. Turn off if objects appear late or flicker.","1"},
     };
     /** The cap of the FIFO above, in MB: a single choice, used only while that switch is on. */
     private static final String CAP_KEY="debug_vram_copy_cap_mb", CAP_SWITCH="debug_vram_copy_queue", CAP_DEFAULT="512";
@@ -38,6 +40,11 @@ final class DebugDialog {
         {"debug_frame_stats","Frame statistics in the log","Timing and counters per second.","0"},
         {"debug_gpu_profile","GPU time per pass in the log (costs FPS)","Each pass is timed: the game runs slower.","0"},
     };
+
+    /** Snapdragon 8 Gen 2: three Cortex-A510, four Cortex-A715, one Cortex-X3. */
+    private static final String[] CORE_NAMES={"Core 0 · efficiency A510 2.0 GHz","Core 1 · efficiency A510 2.0 GHz",
+        "Core 2 · efficiency A510 2.0 GHz","Core 3 · performance A715 2.8 GHz","Core 4 · performance A715 2.8 GHz",
+        "Core 5 · performance A715 2.8 GHz","Core 6 · performance A715 2.8 GHz","Core 7 · prime X3 3.2 GHz"};
 
     private final Activity activity;
     private final SettingsDialog settings;
@@ -103,6 +110,40 @@ final class DebugDialog {
         }
     }
 
+    /** A taskset list ("0-2,5", "3-7"); empty: every core. */
+    private static boolean[] parseCpus(String list,int count) {
+        boolean[] on=new boolean[count];
+        if (list.trim().isEmpty()) { java.util.Arrays.fill(on,true); return on; }
+        for (String part:list.split(",")) {
+            try {
+                String[] range=part.trim().split("-");
+                int from=Integer.parseInt(range[0].trim()), to=range.length>1 ? Integer.parseInt(range[1].trim()) : from;
+                for (int i=Math.max(0,from);i<=Math.min(count-1,to);++i) on[i]=true;
+            } catch (NumberFormatException ignored) {}
+        }
+        boolean any=false; for (boolean b:on) any|=b;
+        if (!any) java.util.Arrays.fill(on,true);
+        return on;
+    }
+    private static String cpuList(Switch[] cores) {
+        boolean[] on=new boolean[cores.length];
+        for (int i=0;i<cores.length;++i) on[i]=cores[i].isChecked();
+        return cpuList(on);
+    }
+    private static String cpuList(boolean[] cores) {
+        StringBuilder list=new StringBuilder(); boolean all=true;
+        for (int i=0;i<cores.length;++i) {
+            if (!cores[i]) { all=false; continue; }
+            if (list.length()>0) list.append(',');
+            list.append(i);
+        }
+        return all ? "" : list.toString();
+    }
+    private Switch toggle(LinearLayout box,String title,boolean on) {
+        Switch s=new Switch(activity); s.setText(title); s.setChecked(on); s.setTextSize(15);
+        s.setPadding(0,dp(6),0,dp(6)); box.addView(s); return s;
+    }
+
     void show() {
         final Map<String,String> ini=settings.read();
         LinearLayout box=new LinearLayout(activity); box.setOrientation(LinearLayout.VERTICAL);
@@ -116,6 +157,22 @@ final class DebugDialog {
         heading(box,"Experimental");
         add(box,EXPERIMENTAL,ini,switches);
         final RadioGroup cap=addCap(box,ini,switches.get(CAP_SWITCH));
+        heading(box,"CPU cores the game may use");
+        final Switch[] cores=new Switch[CORE_NAMES.length];
+        boolean[] allowed=parseCpus(ini.getOrDefault("thor_cpus",""),CORE_NAMES.length);
+        for (int i=0;i<cores.length;++i) cores[i]=toggle(box,CORE_NAMES[i],allowed[i]);
+        CompoundButton.OnCheckedChangeListener keepOne=(b,on) -> {
+            if (on) return;
+            for (Switch c:cores) if (c.isChecked()) return;
+            b.setChecked(true); // at least one core
+        };
+        for (Switch c:cores) c.setOnCheckedChangeListener(keepOne);
+        final Switch place=toggle(box,"Keep each thread on the cores that suit it",!"off".equals(ini.getOrDefault("cpu_place","on")));
+        TextView placeNote=new TextView(activity); placeNote.setTextSize(13); placeNote.setAlpha(0.7f);
+        placeNote.setText("The fastest core is left to drawing, the middle ones to the game, the small ones to sound and files. "
+            +"Only on chips with three kinds of cores. Off: Android decides.");
+        box.addView(placeNote);
+
         heading(box,"Diagnostics");
         add(box,DIAGNOSTICS,ini,switches);
 
@@ -124,6 +181,8 @@ final class DebugDialog {
             for (String[][] group:new String[][][]{FAULT,EXPERIMENTAL,DIAGNOSTICS})
                 for (String[] item:group) switches.get(item[0]).setChecked(item[3].equals("1"));
             ((RadioButton)cap.getChildAt(capIndex(CAP_DEFAULT))).setChecked(true);
+            for (Switch c:cores) c.setChecked(true);
+            place.setChecked(true);
         });
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2); lp.topMargin=dp(16);
         box.addView(reset,lp);
@@ -143,6 +202,11 @@ final class DebugDialog {
                 String chosen=capChosen(cap);
                 changed.put(CAP_KEY,chosen);
                 if (!capValue(ini).equals(chosen)) same=false;
+                // (another mode written by hand in bbport.ini stays while the switch stays on)
+                String mode=ini.getOrDefault("cpu_place","on");
+                changed.put("thor_cpus",cpuList(cores));
+                changed.put("cpu_place",!place.isChecked() ? "off" : "off".equals(mode) ? "on" : mode);
+                if (!cpuList(cores).equals(cpuList(allowed)) || place.isChecked()=="off".equals(mode)) same=false;
                 if (same) return;
                 if (settings.setAll(changed)) restart.run();
                 else new AlertDialog.Builder(activity).setMessage("The settings could not be saved.")

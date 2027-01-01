@@ -28,6 +28,10 @@ void UpdateTextInput(SDL_Window* window);
 
 /// Whether anything is drawn this frame (menu open or FPS counter on).
 bool Visible();
+/// For the FPS readout: a frame of the game is being shown (one thread, in order).
+void NoteGameFrame();
+/// A frame made by frame generation goes on screen (any thread).
+void NoteGeneratedFrame();
 
 /// Present thread: draws into `view` (layout ColorAttachmentOptimal).
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);

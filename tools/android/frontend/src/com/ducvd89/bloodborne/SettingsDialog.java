@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Typeface;
 import android.view.View;
-import android.widget.CompoundButton;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -116,10 +116,6 @@ final class SettingsDialog {
     private static final int FSR3=1;
     private static final String[] FPS_VALUES={"30","40","45","60","0"};
     private static final String[] FPS_NAMES={"30","40","45","60","Unlimited"};
-    /** Snapdragon 8 Gen 2: three Cortex-A510, four Cortex-A715, one Cortex-X3. */
-    private static final String[] CORE_NAMES={"Core 0 · efficiency A510 2.0 GHz","Core 1 · efficiency A510 2.0 GHz",
-        "Core 2 · efficiency A510 2.0 GHz","Core 3 · performance A715 2.8 GHz","Core 4 · performance A715 2.8 GHz",
-        "Core 5 · performance A715 2.8 GHz","Core 6 · performance A715 2.8 GHz","Core 7 · prime X3 3.2 GHz"};
     /** The game's language (language, PS4 system language ids; run-bionic.sh exports BB_LANGUAGE): English (US), 1, is the default. */
     private static final String[] LANG_VALUES={"1","18","2","4","5","3","20","7","17","6","8","16","19","13","14","15","12","0","9","10","11"};
     private static final String[] LANG_NAMES={"English (US)","English (UK)","Fran\u00e7ais (French)","Deutsch (German)","Italiano (Italian)",
@@ -146,8 +142,11 @@ final class SettingsDialog {
     private final Map<String,String> values=new LinkedHashMap<>();
     private final List<String> lines=new ArrayList<>();
 
-    SettingsDialog(Activity activity,File file,Runnable restart) {
-        this.activity=activity; this.file=file; this.restart=restart;
+    private final Runnable applied; // after changes the running game took over
+
+    SettingsDialog(Activity activity,File file,Runnable restart) { this(activity,file,restart,() -> {}); }
+    SettingsDialog(Activity activity,File file,Runnable restart,Runnable applied) {
+        this.activity=activity; this.file=file; this.restart=restart; this.applied=applied;
     }
 
     private int dp(float n) { return Math.round(n*activity.getResources().getDisplayMetrics().density); }
@@ -216,30 +215,6 @@ final class SettingsDialog {
     private static int indexOf(String[] values,String value,int fallback) {
         for (int i=0;i<values.length;++i) if (values[i].equals(value)) return i;
         return fallback;
-    }
-    /** A taskset list ("0-2,5", "3-7"); empty: every core. */
-    private static boolean[] parseCpus(String list,int count) {
-        boolean[] on=new boolean[count];
-        if (list.trim().isEmpty()) { java.util.Arrays.fill(on,true); return on; }
-        for (String part:list.split(",")) {
-            try {
-                String[] range=part.trim().split("-");
-                int from=Integer.parseInt(range[0].trim()), to=range.length>1 ? Integer.parseInt(range[1].trim()) : from;
-                for (int i=Math.max(0,from);i<=Math.min(count-1,to);++i) on[i]=true;
-            } catch (NumberFormatException ignored) {}
-        }
-        boolean any=false; for (boolean b:on) any|=b;
-        if (!any) java.util.Arrays.fill(on,true);
-        return on;
-    }
-    private static String cpuList(Switch[] cores) {
-        StringBuilder list=new StringBuilder(); boolean all=true;
-        for (int i=0;i<cores.length;++i) {
-            if (!cores[i].isChecked()) { all=false; continue; }
-            if (list.length()>0) list.append(',');
-            list.append(i);
-        }
-        return all ? "" : list.toString();
     }
     private static int[] parseSize(String v) {
         java.util.regex.Matcher m=java.util.regex.Pattern.compile("(\\d+)x(\\d+)").matcher(v==null ? "" : v.trim());
@@ -364,10 +339,11 @@ final class SettingsDialog {
         sharpen.setOnCheckedChangeListener((b,on) -> sharpness.setEnabled(on)); sharpness.setEnabled(sharpen.isChecked());
         final Switch fps=toggle(box,"Show FPS","1".equals(get("show_fps","0")));
 
-        heading(box,"FPS limit");
+        heading(box,"FPS limit (real frames)");
         final RadioGroup fpsLimit=choices(box,FPS_NAMES,indexOf(FPS_VALUES,get("fps_limit","30"),0));
         TextView fpsNote=new TextView(activity); fpsNote.setTextSize(13); fpsNote.setAlpha(0.7f);
-        fpsNote.setText("Hooks in the game's code give it each frame's real time, so it keeps its speed at any limit.");
+        fpsNote.setText("Limits the frames the game itself draws. Frame generation comes on top: 30 with 2× shows 60. "
+            +"The game keeps its speed at any limit.");
         box.addView(fpsNote);
         final Switch speedFloor=toggle(box,"Keep game speed when FPS drops (down to 20 FPS)",!"30".equals(get("speed_floor","20")));
         TextView speedNote=new TextView(activity); speedNote.setTextSize(13); speedNote.setAlpha(0.7f);
@@ -380,22 +356,6 @@ final class SettingsDialog {
         vsyncNote.setText("Every frame is shown for at least one screen refresh: smoother pacing, a little more latency. "
             +"Off: the newest frame is shown, frames finished within the same refresh are skipped.");
         box.addView(vsyncNote);
-
-        heading(box,"CPU cores the game may use");
-        final Switch[] cores=new Switch[CORE_NAMES.length];
-        boolean[] allowed=parseCpus(get("thor_cpus",""),CORE_NAMES.length);
-        for (int i=0;i<cores.length;++i) cores[i]=toggle(box,CORE_NAMES[i],allowed[i]);
-        CompoundButton.OnCheckedChangeListener keepOne=(b,on) -> {
-            if (on) return;
-            for (Switch c:cores) if (c.isChecked()) return;
-            b.setChecked(true); // at least one core
-        };
-        for (Switch c:cores) c.setOnCheckedChangeListener(keepOne);
-        final Switch place=toggle(box,"Keep each thread on the cores that suit it",!"off".equals(get("cpu_place","on")));
-        TextView placeNote=new TextView(activity); placeNote.setTextSize(13); placeNote.setAlpha(0.7f);
-        placeNote.setText("The fastest core is left to drawing, the middle ones to the game, the small ones to sound and files. "
-            +"Only on chips with three kinds of cores. Off: Android decides.");
-        box.addView(placeNote);
 
         heading(box,"Game effects");
         final Switch[] effects=new Switch[EFFECTS.length];
@@ -414,30 +374,65 @@ final class SettingsDialog {
         box.addView(textureNote);
 
         ScrollView scroll=new ScrollView(activity); scroll.addView(box);
-        new AlertDialog.Builder(activity).setTitle("Graphics settings").setView(scroll)
+        final java.util.function.Supplier<Map<String,String>> chosen=() -> {
+            Map<String,String> changed=new LinkedHashMap<>();
+            int outIndex=Math.max(0,checkedIndex(outputs)); int[] out=sizes.get(outIndex);
+            changed.put("aspect_ratio",ASPECT_VALUES[Math.max(0,checkedIndex(aspects))]);
+            changed.put("output_res",outIndex==0 ? "native" : out[0]+"x"+out[1]);
+            changed.put("upscaler",UPSCALER_VALUES[Math.max(0,checkedIndex(upscalers))]);
+            changed.put("fps_limit",FPS_VALUES[Math.max(0,checkedIndex(fpsLimit))]);
+            changed.put("frame_generation",frameGen.isChecked() && checkedIndex(upscalers)==FSR3 && !lossless ? "1" : "0");
+            changed.put("speed_floor",speedFloor.isChecked() ? "20" : "30");
+            changed.put("vsync",vsync.isChecked() ? "1" : "0");
+            changed.put("preset",String.valueOf(Math.max(0,checkedIndex(presets))));
+            changed.put("sharpen",sharpen.isChecked() ? "1" : "0");
+            changed.put("sharpness",String.format(Locale.ROOT,"%.2f",sharpness.getProgress()/100f));
+            changed.put("show_fps",fps.isChecked() ? "1" : "0");
+            for (int i=0;i<EFFECTS.length;++i) changed.put(EFFECTS[i][0],effects[i].isChecked() ? "1" : "0");
+            changed.put("model_lod",LOD_VALUES[Math.max(0,checkedIndex(lods))]);
+            changed.put("texture_quality",TEXTURE_VALUES[Math.max(0,checkedIndex(textures))]);
+            return changed;
+        };
+        final Map<String,String> before=chosen.get(); // as shown: what an older file lacks counts as its default
+        final AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("Graphics settings").setView(scroll)
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Apply & restart",(d,w) -> {
-                Map<String,String> changed=new LinkedHashMap<>();
-                int outIndex=Math.max(0,checkedIndex(outputs)); int[] out=sizes.get(outIndex);
-                changed.put("aspect_ratio",ASPECT_VALUES[Math.max(0,checkedIndex(aspects))]);
-                changed.put("output_res",outIndex==0 ? "native" : out[0]+"x"+out[1]);
-                changed.put("upscaler",UPSCALER_VALUES[Math.max(0,checkedIndex(upscalers))]);
-                changed.put("fps_limit",FPS_VALUES[Math.max(0,checkedIndex(fpsLimit))]);
-                changed.put("frame_generation",frameGen.isChecked() && checkedIndex(upscalers)==FSR3 && !lossless ? "1" : "0");
-                changed.put("speed_floor",speedFloor.isChecked() ? "20" : "30");
-                changed.put("vsync",vsync.isChecked() ? "1" : "0");
-                changed.put("thor_cpus",cpuList(cores));
-                // (another mode written by hand in bbport.ini stays while the switch stays on)
-                changed.put("cpu_place",!place.isChecked() ? "off" : "off".equals(get("cpu_place","on")) ? "on" : get("cpu_place","on"));
-                changed.put("preset",String.valueOf(Math.max(0,checkedIndex(presets))));
-                changed.put("sharpen",sharpen.isChecked() ? "1" : "0");
-                changed.put("sharpness",String.format(Locale.ROOT,"%.2f",sharpness.getProgress()/100f));
-                changed.put("show_fps",fps.isChecked() ? "1" : "0");
-                for (int i=0;i<EFFECTS.length;++i) changed.put(EFFECTS[i][0],effects[i].isChecked() ? "1" : "0");
-                changed.put("model_lod",LOD_VALUES[Math.max(0,checkedIndex(lods))]);
-                changed.put("texture_quality",TEXTURE_VALUES[Math.max(0,checkedIndex(textures))]);
-                apply(changed);
-            }).show();
+            .setPositiveButton("Apply",(d,w) -> applyGraphics(before,chosen.get())).show();
+        // The button says what it will do. Every change of a control draws the screen again.
+        final Button button=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        scroll.getViewTreeObserver().addOnPreDrawListener(() -> {
+            String label=needsRestart(before,chosen.get()) ? "Apply & restart" : "Apply";
+            if (!label.contentEquals(button.getText())) button.setText(label);
+            return true;
+        });
+    }
+
+    /** What a running game takes over at once (gpu/shim/bbport_live.h has the same list). */
+    private static final java.util.Set<String> LIVE=new java.util.HashSet<>(java.util.Arrays.asList(
+        "fps_limit","speed_floor","vsync","sharpen","sharpness","show_fps","upscaler"));
+    private static boolean changed(Map<String,String> before,Map<String,String> after,String key) {
+        return !after.get(key).equals(before.get(key));
+    }
+    /** Whether a change between the two needs a new start of the game. */
+    static boolean needsRestart(Map<String,String> before,Map<String,String> after) {
+        for (String key:after.keySet()) if (changed(before,after,key)) {
+            if (!LIVE.contains(key)) return true;
+            // Upscaler on or off: another size of the scene, built in at start.
+            if (key.equals("upscaler") && ("off".equals(before.get(key)) || "off".equals(after.get(key)))) return true;
+        }
+        return false;
+    }
+    /** bbport.ini, then a restart only when one is needed; else the running game gets the changes (live.state). */
+    private void applyGraphics(Map<String,String> before,Map<String,String> after) {
+        if (after.equals(before)) return;
+        boolean saved=setAll(after);
+        if (saved && needsRestart(before,after)) { restart.run(); return; }
+        if (saved) {
+            List<String> live=new ArrayList<>();
+            for (String key:after.keySet()) if (changed(before,after,key)) live.add(key+"="+after.get(key));
+            try { SafeWrite.writeLines(new File(file.getParentFile(),"live.state"),live); applied.run(); return; }
+            catch (Exception ex) { android.util.Log.e("Bloodborne","settings: "+ex); }
+        }
+        new AlertDialog.Builder(activity).setMessage("The settings could not be saved.").setPositiveButton("OK",null).show();
     }
 
     /** Saves the changed keys and restarts the game when any differs from the file. */

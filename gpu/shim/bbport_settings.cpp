@@ -199,6 +199,19 @@ void ConfigureDlssSupport(bool available, const char* problem) {
     }
 }
 
+bool SetLive(const std::string& key, const std::string& value) {
+    auto& v = Get();
+    if (key == "upscaler") {
+        // Off is another scene size, which a fixed session takes at start only.
+        const bool scene_kept = v.upscaler != UpscalerOff && (value == "fsr3" || value == "gsr2");
+        if (!scene_kept) return false;
+    } else if (key != "sharpen" && key != "sharpness" && key != "show_fps") {
+        return false;
+    }
+    Set(v, key, value);
+    return true;
+}
+
 bool FixedRenderSession() {
     const char* size = std::getenv("BB_RENDER_RES");
     return size && size[0];

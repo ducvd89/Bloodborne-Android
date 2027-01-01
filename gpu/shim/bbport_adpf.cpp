@@ -19,6 +19,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "bbport_toggles.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -146,7 +148,8 @@ bool HintsAvailable(const Api& a) {
 }
 
 i64 TargetNs() {
-    const unsigned limit = EmulatorSettings.GetFrameLimit();
+    // BB_TOGGLE_FILE, bit 4096: the target of a 60 FPS limit whatever the limit is, to compare.
+    const unsigned limit = BbToggle::Experiment(4096) ? 60 : EmulatorSettings.GetFrameLimit();
     return 1000000000ll / (limit ? limit : 60);
 }
 

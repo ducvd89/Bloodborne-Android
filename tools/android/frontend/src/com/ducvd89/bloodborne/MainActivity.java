@@ -142,7 +142,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         FILES="/data/data/"+getPackageName()+"/files";
         BASE=FILES+"/bbport";
-        // The APK's MAKO-FG model into bbport/mako-fg (about 100 KB; a no-op once it is there with its checksums),
+        // The APK's MAKO-FG model into bbport/mako-fg (about 190 KB; a no-op once it is there with its checksums),
         // before run-bionic.sh can look for it.
         new File(BASE).mkdirs();
         MakoModel.ensure(this,new File(BASE));
@@ -354,7 +354,7 @@ public final class MainActivity extends Activity {
         section("Graphics");
         graphicsItem=menuItem("ic_tune","Graphics settings","",() -> {
             closeDrawer();
-            new SettingsDialog(this,new File(BASE,"bbport.ini"),this::restartGame).show();
+            new SettingsDialog(this,new File(BASE,"bbport.ini"),this::restartGame,this::pickRefreshRate).show();
         });
         // Lossless Scaling frame generation: applies at once, no restart (bbport/lsfg.state, which libbbgpu follows).
         frameGenItem=menuItem("ic_layers","Bloodframe","",() -> {
@@ -1882,8 +1882,9 @@ public final class MainActivity extends Activity {
         return value;
     }
     /** Frame generation (Lossless Scaling, or FSR 3.1) presents 2-4 frames per game frame, spaced by FIFO evenly
-     *  only when the display runs at FPS limit x frames: that mode when the display has it (30x2: 60 Hz, 30x4,
-     *  40x3, 60x2: 120 Hz), else the fastest one. Without frame generation, the system's choice. VSync (the vsync
+     *  only when the display runs at FPS limit x frames or a whole multiple of it: the fastest such mode (30x2, 30x4,
+     *  40x3, 60x2: 120 Hz; 30x2 on a 60 Hz screen: 60 Hz), else the fastest one. Faster than the frames come is better:
+     *  at exactly their rate a refresh missed once is never made up, the frames pile up and the game waits for them. Without frame generation, the system's choice. VSync (the vsync
      *  setting, which Lossless Scaling turns on by itself: a FIFO in the app's bbpresent) is what makes that
      *  spacing reliable: each presented frame then stays up for exactly one refresh, so a real frame and its
      *  generated ones alternate evenly; without it frames that land in the same refresh replace each other and
@@ -1900,10 +1901,12 @@ public final class MainActivity extends Activity {
             if (destroyed) return;
             android.view.Display display=Build.VERSION.SDK_INT>=30 ? getDisplay() : getWindowManager().getDefaultDisplay();
             android.view.Display.Mode current=display.getMode();
-            int id=0, fastest=0; float best=0;
+            int id=0, fastest=0; float best=0, match=0;
             if (frames>1) for (android.view.Display.Mode mode:display.getSupportedModes()) {
                 if (mode.getPhysicalWidth()!=current.getPhysicalWidth() || mode.getPhysicalHeight()!=current.getPhysicalHeight()) continue;
-                if (Math.abs(mode.getRefreshRate()-target)<1) id=mode.getModeId();
+                final float rate=mode.getRefreshRate();
+                final int times=Math.round(rate/target);
+                if (times>=1 && Math.abs(rate-target*times)<1 && rate>match) { match=rate; id=mode.getModeId(); }
                 if (mode.getRefreshRate()>best) { best=mode.getRefreshRate(); fastest=mode.getModeId(); }
             }
             if (id==0) id=fastest;

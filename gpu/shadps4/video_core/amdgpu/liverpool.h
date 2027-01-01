@@ -349,6 +349,9 @@ private:
     /// BB_HONEST_LABELS: GPU idle once the GPU has finished the work up to `generation` and nothing
     /// was submitted since (the interrupt, work_retired).
     void SignalGpuIdle(u64 generation);
+    /// BB_FRAME_HANDOVER: what follows the decoded work (GPU idle, the frame's cache work) is left
+    /// to the draw recording thread, in order.
+    void HandOverEnd();
     /// bbport: false from a submission until its draws and deferred fences are done (stage A
     /// decrements num_submits once it has decoded a submission, before that). Under
     /// submit_mutex with num_submits.

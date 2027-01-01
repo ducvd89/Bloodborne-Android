@@ -14,4 +14,6 @@ void PatchImage(unsigned char* image, std::uint64_t size);
 
 /// Applies what the player changed on the port's pages (each presented frame).
 void Poll();
+/// Settings changed elsewhere (bbport_live.h, the present thread, as Poll): the rows follow.
+void Reload();
 } // namespace BbGameMenu

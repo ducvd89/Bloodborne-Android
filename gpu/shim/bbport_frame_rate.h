@@ -20,4 +20,6 @@ void PatchImage(unsigned char* image, std::uint64_t size);
 /// game submits it (the game's own flip rate asks for 30 FPS), and the frame rate patches are not
 /// needed (bb-probe's --fallback-patches apply only when this is false).
 bool Unlocked();
+/// speed_floor while the game runs: below this many frames a second the game slows down.
+void SetSlowestRate(float rate);
 } // namespace BbFrameRate

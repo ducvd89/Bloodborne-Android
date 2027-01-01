@@ -76,7 +76,7 @@ constexpr float ShortestFrame = 1.0f / MaxRate;
 /// The longest step the game gets (FrameStep): 1/30 s upstream, the game's own frame time, below
 /// which the game slows down. BB_FRAME_DT_MAX_FPS lowers the bound (20: real time down to 20 FPS,
 /// a step of up to 50 ms, 1.5 of the game's frames).
-float longest_frame = Frame30;
+std::atomic<float> longest_frame{Frame30};
 
 /// What the redirected instructions read, rewritten by FrameStep for each frame.
 struct alignas(64) Live {
@@ -104,7 +104,7 @@ bool effect_steps = true;
 /// length in the game's 30 FPS frames: up to 30 * longest_frame (1.5 with a 20 FPS bound).
 void PS4_SYSV_ABI FrameStep(u64 pacer) {
     const float measured = *reinterpret_cast<const float*>(pacer + 0x264);
-    float dt = std::clamp(std::isfinite(measured) ? measured : Frame30, live->shortest, longest_frame);
+    float dt = std::clamp(std::isfinite(measured) ? measured : Frame30, live->shortest, longest_frame.load(std::memory_order_relaxed));
     // BB_FRAME_DT_SMOOTH=a (diagnostics, 0 < a < 1): the step follows the measured frame time by
     // that fraction a frame, so frame-to-frame jitter of the measurement does not reach the
     // simulation (time stays right on average).
@@ -116,7 +116,7 @@ void PS4_SYSV_ABI FrameStep(u64 pacer) {
     if (smooth > 0.0f) {
         static float smoothed = 0.0f;
         smoothed = smoothed > 0.0f ? smoothed + smooth * (dt - smoothed) : dt;
-        dt = std::clamp(smoothed, live->shortest, longest_frame);
+        dt = std::clamp(smoothed, live->shortest, longest_frame.load(std::memory_order_relaxed));
     }
     const float frames = dt * 30.0f; // the frame's length in 30 FPS frames
     live->dt = dt;
@@ -807,10 +807,7 @@ void PatchImage(unsigned char* image, std::uint64_t image_size) {
     // The upper bound of a step: BB_FRAME_DT_MAX_FPS, 30 (the game's own frame time) by default.
     // 20 keeps real time down to 20 FPS; below that the game slows down.
     if (const char* env = std::getenv("BB_FRAME_DT_MAX_FPS"); env && *env) {
-        const float lowest = std::strtof(env, nullptr);
-        if (lowest > 0.0f) {
-            longest_frame = 1.0f / std::clamp(lowest, 10.0f, 30.0f);
-        }
+        SetSlowestRate(std::strtof(env, nullptr));
     }
     // The mode's rate; BB_FPS_LIMIT (the launcher's frame rate limit) is the present side's here
     // (the video out holds finished frames back), and the game's pacer waits for it itself too
@@ -851,9 +848,15 @@ void PatchImage(unsigned char* image, std::uint64_t image_size) {
         std::printf("Frame rate: the steady cloth, plant and effect timing is inactive (no native hook slots)\n");
     }
     std::printf("Frame rate: hooks on (%d redirects, %d detours%s), step 1/%.0f..1/%.0f s%s, the cloth's stiffness %s\n",
-                counts.redirects, counts.detours, slot_mode ? ", native hook slots" : "", 1.0f / live->shortest, 1.0f / longest_frame,
+                counts.redirects, counts.detours, slot_mode ? ", native hook slots" : "", 1.0f / live->shortest, 1.0f / longest_frame.load(),
                 counts.run == 2 ? "; the run's wall check was fixed by a Sprint Fix patch already" : "",
                 cloth_hooked ? "by solves per second" : cloth_why);
+}
+
+void SetSlowestRate(float rate) {
+    if (rate > 0.0f) {
+        longest_frame = 1.0f / std::clamp(rate, 10.0f, 30.0f);
+    }
 }
 
 bool Unlocked() {

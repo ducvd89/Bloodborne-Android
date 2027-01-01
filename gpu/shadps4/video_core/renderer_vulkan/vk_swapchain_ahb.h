@@ -21,6 +21,7 @@
 
 #ifdef __ANDROID__
 #include <deque>
+#include <utility>
 #include <vector>
 #include "bb_present_client.h"
 #include "common/types.h"
@@ -59,6 +60,13 @@ public:
 
     /// Takes the next free buffer; false when the buffers must be recreated (0x0 size).
     bool AcquireNextImage();
+    /// Whether `count` buffers the display is done with are here, or come within `ms`: AcquireNextImage
+    /// does not wait for that many then.
+    bool IdleBuffersWithin(u32 count, u32 ms);
+    /// Time AcquireNextImage waited since the last call, in ms (BB_FRAME_STATS).
+    double TakeWaitMs() {
+        return std::exchange(waited_ms, 0.0);
+    }
     /// Hands the current buffer to the app.
     bool Present();
     /// bbport: Lossless Scaling frame generation (vk_lsfg.h) holds several buffers at once: it
@@ -110,6 +118,7 @@ private:
         vk::DeviceMemory memory{};
         vk::ImageView view{};
         int release_fd{-1}; ///< the app's release fence of the last frame, until it is waited on
+        bool at_app{false};           ///< handed over, not yet released
         bool acquire_imported{false}; ///< release_fd was imported into image_acquired[index]
     };
 
@@ -119,6 +128,10 @@ private:
     void PeerGone() const;
     int ExportPresentReady();
     void ImportAcquire(u32 index);
+    /// Takes the releases that have arrived.
+    void TakeReleases();
+    /// With frame generation: moves a buffer the display is done with to the front of free_queue.
+    void AwaitIdleBuffer();
 
 private:
     const Instance& instance;
@@ -134,8 +147,10 @@ private:
     u32 height = 0;
     u32 image_count = 3;
     u32 image_index = 0;
+    double waited_ms = 0;
     u32 generation = 0;
     u64 frame_counter = 0;
+    bool frame_generation = false;
     bool zero_extent = false;
     bool needs_recreation = true;
     bool sync_import_ok = true; ///< importing sync files as semaphores works (else poll them)

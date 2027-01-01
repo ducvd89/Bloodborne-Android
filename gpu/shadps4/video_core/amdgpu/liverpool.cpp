@@ -45,6 +45,7 @@
 #include "cp_decoder.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_visibility.h"
 
 extern "C" int runtime_memory_vma_info(uintptr_t address, int* prot, int* type, uintptr_t* end);
 
@@ -126,6 +127,63 @@ void Liverpool::ProcessCommands() {
         }
         callback();
     }
+}
+
+/// bbport BB_FRAME_HANDOVER (on by default; 0: off), for fences written as the work is recorded (no
+/// BB_HONEST_LABELS): the end of the decoded work is a task for the draw recording thread. This
+/// thread used to wait there until that one had recorded everything, then did the frame's cache
+/// work, and only then the game was told that the GPU is idle and sent its next frame: half of this
+/// thread's time on the Thor, and the recording thread stood still from its last draw until the
+/// next frame was decoded.
+static bool FrameHandover() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_FRAME_HANDOVER");
+        const bool enabled = !env || env[0] != '0';
+        std::printf("GPU: the end of a frame is %s (BB_FRAME_HANDOVER)\n",
+                    enabled ? "handed to the draw recording thread" : "waited for");
+        return enabled;
+    }();
+    return on;
+}
+
+void Liverpool::HandOverEnd() {
+    struct End {
+        Liverpool* self;
+        u64 generation;
+        bool frame, decoded;
+    } end{this, 0, submit_done.exchange(false), false};
+    // Cleared first: a sceGnmSubmitDone from here on brings this thread back.
+    {
+        std::scoped_lock lk{submit_mutex};
+        end.decoded = num_submits == 0;
+        end.generation = submissions_total;
+    }
+    if (end.frame) {
+        VideoCore::EndCapture();
+    }
+    if (!end.frame && !end.decoded) {
+        return; // more came in: this thread is back here once that is decoded
+    }
+    // This thread's own batch (compute queues' DMA): the recording thread cannot see it.
+    BbCopy::FlushBatch();
+    rasterizer->RunInOrder(
+        [](Vulkan::Rasterizer& r, const u8* data) {
+            End end;
+            std::memcpy(&end, data, sizeof(end));
+            // Into the game's memory: before the game hears of it and may free that memory.
+            r.ProcessDownloadImages();
+            if (end.decoded) {
+                // After every fence before it (they are deferred in the same order), and only if
+                // nothing was submitted since (SignalGpuIdle), as the wait below.
+                r.SignalAfterHostCopies([end] { end.self->SignalGpuIdle(end.generation); });
+            }
+            if (end.frame) {
+                r.ReleaseHeldSignals(); // the game need not wait for the cache work
+                r.OnSubmit();
+                r.Flush();
+            }
+        },
+        &end, sizeof(end), BbToggle::PipelinedTasks, end.frame);
 }
 
 void Liverpool::Process(std::stop_token stoken) {
@@ -263,6 +321,13 @@ void Liverpool::Process(std::stop_token stoken) {
             }
         }
 
+        if (rasterizer && !Vulkan::Rasterizer::HonestLabels() && rasterizer->HandsOverWork() &&
+            FrameHandover() && !BbToggle::Experiment(512)) {
+            SignalDecodedFrames();
+            HandOverEnd();
+            continue;
+        }
+
         if (submit_done) {
             VideoCore::EndCapture();
             if (rasterizer && rasterizer->PipeSignals()) {
@@ -342,17 +407,19 @@ void Liverpool::Process(std::stop_token stoken) {
             rasterizer->SignalAfterGpu([this, generation] { SignalGpuIdle(generation); });
             continue;
         }
-        bool idle;
         {
             std::scoped_lock lk{submit_mutex};
-            idle = num_submits == 0;
-            if (idle) {
+            if (num_submits == 0) {
                 work_retired = true;
+                // Under the mutex, as in SignalGpuIdle.
+                Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
             }
         }
-        if (idle) {
-            Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
-        }
+    }
+    if (rasterizer) {
+        // BB_FRAME_HANDOVER: tasks and signals under way refer to this object.
+        rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonSubmissionEnd);
+        rasterizer->WaitDeferredSignals();
     }
 }
 
@@ -1884,7 +1951,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                         event->event_type.Value() == EventType::ZpassDone) {
                         // bbport: the samples that passed, counted by Vulkan occlusion queries
                         // and written by the GPU in stream order (vk_occlusion.h).
-                        if (rasterizer && Vulkan::Rasterizer::OcclusionTranslated()) {
+                        // BB_CULL_HIDDEN: one query per box, answered by the CPU once the GPU is
+                        // done (vk_visibility.h).
+                        if (rasterizer && (Vulkan::Rasterizer::OcclusionTranslated() ||
+                                           Vulkan::VisibilityTests::Wanted())) {
                             const ZpassEvent zpass{event->Address<VAddr>(), u32(num_counter_pairs)};
                             rasterizer->RunInOrder(&RunZpassDone, &zpass, sizeof(zpass),
                                                    BbToggle::PipelinedMemoryWrites, false);
@@ -2823,15 +2893,11 @@ void Liverpool::SignalDecodedFrames() {
 }
 
 void Liverpool::SignalGpuIdle(u64 generation) {
-    bool idle;
-    {
-        std::scoped_lock lk{submit_mutex};
-        idle = num_submits == 0 && submissions_total == generation;
-        if (idle) {
-            work_retired = true;
-        }
-    }
-    if (idle) {
+    std::scoped_lock lk{submit_mutex};
+    if (num_submits == 0 && submissions_total == generation) {
+        work_retired = true;
+        // Under the mutex: between the check and a signal after it the game could submit more and
+        // take the submission lock, which the signal then released with that work under way.
         Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
     }
 }

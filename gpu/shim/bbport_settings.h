@@ -6,6 +6,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 namespace BbSettings {
 
@@ -112,6 +113,8 @@ void ConfigureDlssSupport(bool available, const char* problem);
 bool FixedRenderSession();
 int RenderPreset();
 bool ResolutionNeedsRestart();
+/// One setting changed while the game runs (bbport_live.h); false: not one that can.
+bool SetLive(const std::string& key, const std::string& value);
 /// Writes the file (menu changes).
 void Save();
 

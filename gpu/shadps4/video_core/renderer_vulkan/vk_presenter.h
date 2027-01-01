@@ -7,6 +7,7 @@
 #include <deque>
 
 #include <chrono>
+#include <array>
 #include <condition_variable>
 #include <mutex>
 
@@ -58,6 +59,26 @@ class Presenter {
 public:
     Presenter(Frontend::WindowSDL& window, AmdGpu::Liverpool* liverpool);
     ~Presenter();
+
+#ifdef __ANDROID__
+    /// bbport: with frame generation, a game frame and the generated ones before it are spaced out on
+    /// screen. They are all queued to the GPU at once and wait here for their turn: the presenting
+    /// thread used to sleep in between, and the game, which waits for a free frame, slept with it
+    /// (at a 30 FPS limit and x2 it drew only 20 frames a second).
+    /// When the next one is due (the far future: none waits), and the hand-over of those that are
+    /// (`all`: of every one, before anything else is presented). Only
+    /// on the thread that calls Present: the screen buffers are not locked.
+    std::chrono::steady_clock::time_point HandOverDue() const {
+        return paced_next < paced_count ? paced[paced_next].due
+                                        : std::chrono::steady_clock::time_point::max();
+    }
+    void HandOver(bool all = false);
+#else
+    std::chrono::steady_clock::time_point HandOverDue() const {
+        return std::chrono::steady_clock::time_point::max();
+    }
+    void HandOver(bool = false) {}
+#endif
 
     HostPasses::PostProcessingPass::Settings& GetPPSettingsRef() {
         return pp_settings;
@@ -137,8 +158,8 @@ private:
     bool SendToApp();
 #ifdef __ANDROID__
     /// Lossless Scaling frame generation for one real frame: queues it and its generated frames and
-    /// hands them to the app in order, spaced. False: not done (frame generation failed), present
-    /// the frame as usual.
+    /// hands the first to the app; the others follow at their times (HandOver). False: not done
+    /// (frame generation failed), present the frame as usual.
     bool PresentWithLsfg(Frame* frame, u64 latency_id);
     /// Follows the app's live Lossless Scaling settings (bb_lsfg_state.h): called at the start of
     /// every present, between two frames, it looks at the state file at most every 250 ms and applies
@@ -185,6 +206,16 @@ private:
     BbLsfgState::State lsfg_requested; ///< what the state file last asked for
     BbLsfgState::Watcher lsfg_watch;
     std::unique_ptr<Lsfg> lsfg; ///< null: off, or it could not start / failed
+    struct PacedFrame {
+        u32 buffer; ///< of the swapchain, complete or queued
+        std::chrono::steady_clock::time_point due;
+    };
+    std::array<PacedFrame, 4> paced{}; ///< waiting for HandOver: [paced_next, paced_count)
+    u32 paced_next = 0, paced_count = 0;
+    u32 paced_buffers = 0;     ///< the Swapchain::Generation() they belong to
+    u32 paced_multiplier = 0;
+    u64 paced_latency_id = 0;  ///< of their game frame
+    u32 lsfg_skipped = 0;      ///< generated frames left out since the last report (the screen was behind)
     bool lsfg_paused = false; ///< bbport: frame generation paused while a movie plays (PollLsfgState)
     std::chrono::steady_clock::time_point lsfg_movie_seen{}; ///< when a movie last played (PollLsfgState)
 #endif
@@ -204,6 +235,7 @@ private:
     /// bbport: with Lossless Scaling frame generation, the most game frames out at once (taken by
     /// PrepareFrame, not yet presented); 0: no bound but the pool (BB_LSFG_FRAMES, Lsfg::FramesCap).
     std::atomic<u32> frames_cap{0};
+    std::atomic<s64> frame_wait_us{0}, fence_wait_us{0}; ///< of GetRenderFrame (BB_FRAME_STATS)
 };
 
 } // namespace Vulkan
