@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "bbport_place.h"
 #include "bbport_threads.h"
 #include "bbport_toggles.h"
 #include "common/thread.h"
@@ -405,6 +406,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     };
 
     while (!stop.stop_requested()) {
+        BbPlace::Keep();
         std::shared_ptr<Submission> target;
         {
             std::unique_lock lk{mutex};

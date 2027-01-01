@@ -10,6 +10,7 @@
 // in the session, which is what the hint's boost applies to).
 #include "bbport_adpf.h"
 #include "bbport_gpu_floor.h"
+#include "bbport_place.h"
 #include "core/emulator_settings.h"
 
 #include <dlfcn.h>
@@ -432,4 +433,5 @@ extern "C" void bbgpu_adpf_register_main(void) {
 
 extern "C" void bbgpu_adpf_thread_named(const char* name) {
     BbAdpf::NoteThreadName(name);
+    BbPlace::NoteThreadName(name);
 }

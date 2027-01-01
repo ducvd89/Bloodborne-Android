@@ -1980,6 +1980,9 @@ public final class MainActivity extends Activity {
             File gameLog=new File(BASE,"logs/android-game.log"), previous=new File(BASE,"logs/android-game.prev.log");
             gameLog.getParentFile().mkdirs();
             if (gameLog.length()>0) { previous.delete(); gameLog.renameTo(previous); }
+            // Not while Android still has the app on its slow cores: the game would keep them (CpuGroup).
+            modsLog.add(CpuGroup.await(CpuGroup::self,CpuGroup.WAIT_MS));
+            if (destroyed) return;
             final Process launched=launchScript(extra.toArray(new String[0]));
             game=launched;
             synchronized (pauseLock) { gamePid=pidOf(launched); onlineGame=online.launchedOnline(); }

@@ -28,6 +28,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "bbport_gpu_floor.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "bbport_place.h"
 #include "bbport_threads.h"
 
 namespace Vulkan {
@@ -1227,6 +1228,7 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
         return !worker.queue.empty() || OrderedReady();
     };
     while (true) {
+        BbPlace::Keep();
         // The thread of the segment being recorded spins briefly before sleeping: its next
         // chunk usually follows within microseconds, and a sleeping thread costs the producer
         // a wake-up syscall per kick. With few hardware threads (Steam Deck: 8) the spin would

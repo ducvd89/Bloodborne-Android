@@ -391,6 +391,11 @@ final class SettingsDialog {
             b.setChecked(true); // at least one core
         };
         for (Switch c:cores) c.setOnCheckedChangeListener(keepOne);
+        final Switch place=toggle(box,"Keep each thread on the cores that suit it",!"off".equals(get("cpu_place","on")));
+        TextView placeNote=new TextView(activity); placeNote.setTextSize(13); placeNote.setAlpha(0.7f);
+        placeNote.setText("The fastest core is left to drawing, the middle ones to the game, the small ones to sound and files. "
+            +"Only on chips with three kinds of cores. Off: Android decides.");
+        box.addView(placeNote);
 
         heading(box,"Game effects");
         final Switch[] effects=new Switch[EFFECTS.length];
@@ -422,6 +427,8 @@ final class SettingsDialog {
                 changed.put("speed_floor",speedFloor.isChecked() ? "20" : "30");
                 changed.put("vsync",vsync.isChecked() ? "1" : "0");
                 changed.put("thor_cpus",cpuList(cores));
+                // (another mode written by hand in bbport.ini stays while the switch stays on)
+                changed.put("cpu_place",!place.isChecked() ? "off" : "off".equals(get("cpu_place","on")) ? "on" : get("cpu_place","on"));
                 changed.put("preset",String.valueOf(Math.max(0,checkedIndex(presets))));
                 changed.put("sharpen",sharpen.isChecked() ? "1" : "0");
                 changed.put("sharpness",String.format(Locale.ROOT,"%.2f",sharpness.getProgress()/100f));

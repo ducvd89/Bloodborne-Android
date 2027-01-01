@@ -154,15 +154,6 @@ RegsState::Key RegsState::BlockKey(const Regs& regs, size_t block) const {
 }
 
 namespace {
-/// Bit w set: word w of the two 32-word blocks differs.
-u32 DifferingWords(const u32* a, const u32* b) {
-    u32 differ = 0;
-    for (u32 w = 0; w < 32; ++w) {
-        differ |= u32(a[w] != b[w]) << w;
-    }
-    return differ;
-}
-
 /// BB_PIPELINE_MEMO_WHY=1: the register words selection reads that change most often between
 /// draws, every 2^16 updates.
 struct WhyStats {
@@ -204,7 +195,7 @@ RegsState::Key RegsState::Update(const Regs& regs, const RegDirty& pending) {
         u32* last = hashed.get() + block * RegDirty::BlockWords;
         const u32* now_words = regs.reg_array.data() + block * RegDirty::BlockWords;
         // Rewritten with the same words where selection looks (user data changes every draw).
-        if (valid && (DifferingWords(now_words, last) & ~ignore_masks[block]) == 0) {
+        if (valid && (AmdGpu::DifferingWords(now_words, last) & ~ignore_masks[block]) == 0) {
             return;
         }
         std::memcpy(last, now_words, RegDirty::BlockWords * sizeof(u32));
@@ -228,12 +219,7 @@ RegsState::Key RegsState::Update(const Regs& regs, const RegDirty& pending) {
             apply(block);
         }
     } else {
-        const auto all = changed | pending.blocks;
-        for (size_t block = 0; block < all.size(); ++block) {
-            if (all.test(block)) {
-                apply(block);
-            }
-        }
+        (changed | pending.blocks).ForEach(apply);
     }
     changed.reset();
     reset_seen = false;

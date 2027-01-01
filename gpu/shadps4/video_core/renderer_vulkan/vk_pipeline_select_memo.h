@@ -49,7 +49,7 @@ private:
     Key BlockKey(const AmdGpu::Regs& regs, size_t block) const;
 
     std::unique_ptr<Key[]> blocks; ///< per block: its hash, seeded with its index
-    std::bitset<AmdGpu::RegDirty::NumBlocks> changed;
+    AmdGpu::BlockSet<AmdGpu::RegDirty::NumBlocks> changed;
     std::bitset<AmdGpu::Regs::NumRegs> ignored; ///< words selection does not read
     std::bitset<AmdGpu::Regs::NumRegs> as_flag; ///< addresses selection only tests for zero
     // The same per block, one bit a word (BlockKey reads these, not the bitsets).

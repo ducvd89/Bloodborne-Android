@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdlib>
+#include "bbport_place.h"
 #include "bbport_threads.h"
 #include "bbport_sections.h"
 
@@ -27,6 +28,7 @@
 #include "common/assert.h"
 #include "common/thread.h"
 #include "common/types.h"
+#include "video_core/renderer_vulkan/vk_progress_event.h"
 
 namespace Vulkan {
 
@@ -132,7 +134,7 @@ public:
             }
         } else {
             // bbport: spin briefly, then sleep until stage B publishes `consumed`.
-            BbWait::SpinThenWait(consumed_event, [this] {
+            SleepUntil(Progress::Position, head, [this] {
                 return consumed.load(std::memory_order_acquire) == head;
             });
         }
@@ -172,7 +174,7 @@ public:
             }
         } else {
             // consumed_packets advances before `consumed`, whose store notifies.
-            BbWait::SpinThenWait(consumed_event, [this, number] { return ReachedPacket(number); });
+            SleepUntil(Progress::Packet, number, [this, number] { return ReachedPacket(number); });
         }
         const u64 waited = BbCpu::Cycles() - start;
         drain_cycles += waited;
@@ -215,6 +217,16 @@ private:
         return (size + 63) & ~63u;
     }
 
+    using Progress = ProgressEvent<BbWait::Event>;
+
+    /// Stage A: spins, then sleeps until done(), which holds once `counter` reaches `target`.
+    template <typename Done>
+    void SleepUntil(Progress::Counter counter, u64 target, Done&& done) {
+        if (!BbWait::SpinFor(BbWait::SpinCycles(), done)) {
+            progress.Wait(counter, target, done);
+        }
+    }
+
     void WaitForSpace(u64 at, u64 size) {
         if (BbWait::Spinning()) {
             while (at + size - consumed.load(std::memory_order_acquire) > Capacity) {
@@ -222,7 +234,8 @@ private:
             }
             return;
         }
-        BbWait::SpinThenWait(consumed_event, [this, at, size] {
+        const u64 needed = at + size > Capacity ? at + size - Capacity : 0;
+        SleepUntil(Progress::Position, needed, [this, at, size] {
             return at + size - consumed.load(std::memory_order_acquire) <= Capacity;
         });
     }
@@ -230,7 +243,7 @@ private:
     /// Stage B: publishes its position and wakes stage A when it sleeps in a wait above.
     void PublishConsumed(u64 at) {
         consumed.store(at, std::memory_order_release);
-        consumed_event.Notify();
+        progress.Publish(at, consumed_packets.load(std::memory_order_relaxed));
     }
 
     void Run(std::stop_token stop) {
@@ -240,6 +253,7 @@ private:
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);
         u64 at = 0;
         while (true) {
+            BbPlace::Keep();
             // Packets follow each other within microseconds while a frame is decoded: spin,
             // and sleep only after a longer pause (between frames).
             u64 available = published.load(std::memory_order_acquire);
@@ -309,7 +323,7 @@ private:
     alignas(64) std::atomic<u64> published{0};
     alignas(64) std::atomic<u64> consumed{0};
     std::atomic<u64> consumed_packets{0}; ///< packets stage B has run (NextPacket numbers)
-    BbWait::Event consumed_event;         ///< stage A sleeps on it for `consumed` (Drain etc.)
+    Progress progress;                    ///< stage A sleeps on it for `consumed` (Drain etc.)
     alignas(64) std::atomic<u32> wake{0};
     std::atomic<bool> sleeping{false};
     std::atomic<u32> stage_b_tid{0};

@@ -317,6 +317,9 @@ fi
 export BB_LANGUAGE
 # CPU cores (thor_cpus, a taskset list such as 3-7): empty for all of them.
 [ -z "${BB_THOR_CPUS:-}" ] && BB_THOR_CPUS=$(setting thor_cpus)
+# Which of them each thread runs on (cpu_place: on, off, or a mode of bbport_place.h; docs/CPU_PLACEMENT.md).
+[ -z "${BB_CPU_PLACE:-}" ] && BB_CPU_PLACE=$(setting cpu_place)
+export BB_THOR_CPUS BB_CPU_PLACE
 
 # ---- The GPU driver (bbport.ini gpu_driver) ----
 # "system" is the phone's stock driver through its Vulkan loader (BB_VULKAN_DRIVER unset); an id is

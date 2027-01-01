@@ -235,6 +235,10 @@ target_link_libraries(bbgpu PUBLIC Vulkan::Headers fmt::fmt Boost::headers magic
 target_link_libraries(bbgpu PRIVATE bbshaderv2)
 
 # Explicit test targets; neither launches the game nor needs a Vulkan device.
+# Which cores each thread gets (shim/bbport_place.h).
+add_executable(place-test EXCLUDE_FROM_ALL ../tests/test_place.cpp)
+target_compile_options(place-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(place-test PRIVATE shim)
 add_executable(motion-history-test EXCLUDE_FROM_ALL ../tests/test_motion_history.cpp)
 target_compile_options(motion-history-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(motion-history-test PRIVATE ..)
@@ -258,6 +262,10 @@ add_executable(cp-fastpath-test EXCLUDE_FROM_ALL ../tests/test_cp_fastpath.cpp
 target_compile_options(cp-fastpath-test PRIVATE -UNDEBUG)
 target_include_directories(cp-fastpath-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(cp-fastpath-test PRIVATE fmt::fmt Boost::headers)
+# Register block sets, the block compare and the draw pipe's targeted wake against what they replace.
+add_executable(cpu-paths-test EXCLUDE_FROM_ALL ../tests/test_cpu_paths.cpp)
+target_compile_options(cpu-paths-test PRIVATE -UNDEBUG)
+target_include_directories(cpu-paths-test PRIVATE shadps4)
 # A compute queue's counter that went back: what counts as lost (tests/test_label_guard.cpp).
 add_executable(label-guard-test EXCLUDE_FROM_ALL ../tests/test_label_guard.cpp)
 target_include_directories(label-guard-test PRIVATE shim)

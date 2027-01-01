@@ -16,14 +16,18 @@
 
 namespace BbThreads {
 
-/// Hardware threads available to the process.
+/// Hardware threads available to the process, counted at the first call: later a thread may have fewer cores of its own
+/// (bbport_place.h).
 inline unsigned Available() {
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
-        return std::max(1, CPU_COUNT(&set));
-    }
-    return std::max(1u, std::thread::hardware_concurrency());
+    static const unsigned count = [] {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+            return unsigned(std::max(1, CPU_COUNT(&set)));
+        }
+        return std::max(1u, std::thread::hardware_concurrency());
+    }();
+    return count;
 }
 
 /// The calling thread only runs on otherwise idle cores (falls back to the lowest nice level).

@@ -13,6 +13,7 @@
 #include <time.h>
 #include "bbport_cpu.h"
 #include "bbport_wait.h"
+#include "bbport_place.h"
 #include "bbport_threads.h"
 #include "bbport_ce_stats.h"
 #include "bbport_timeline.h"
@@ -143,6 +144,7 @@ void Liverpool::Process(std::stop_token stoken) {
 
     while (!stoken.stop_requested()) {
         BbThreads::KeepPinned(); // BB_GPUCOMM_CPUS after Android moved the app between cpusets
+        BbPlace::Keep();
         // BB_HONEST_LABELS: fences (and GPU idle) wait for work not submitted yet. Submitted once
         // this thread has had nothing to do for 0.2 ms: the guest may be waiting for them.
         // BB_PIPE_SIGNALS: signals may still be on their way to the recording thread (tasks).

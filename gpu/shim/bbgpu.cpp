@@ -309,12 +309,16 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             g_window_ready = true;
         }
         g_window_cv.notify_all();
+#ifndef __ANDROID__
         while (window->PollEvents()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         LOG_INFO(Frontend, "Window closed by user");
         std::fflush(stdout);
         std::_Exit(0);
+#endif
+        // Android's window has no events (window_android.cpp): looking every 2 ms woke a core about 430 times a second
+        // for nothing. The thread ends, the window stays.
     });
     g_window_thread.detach();
     {
